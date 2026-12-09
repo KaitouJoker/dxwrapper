@@ -23,8 +23,14 @@ typedef void(WINAPI* DxWrapperLoggingProc)(const char* LogMessage);
 #include "shared.h"
 
 #ifdef D3D9_ONLY
+#ifdef DINPUT8
+#define VISIT_DLLS_BASIC(visit) \
+	visit(d3d9) \
+	visit(dinput8)
+#else
 #define VISIT_DLLS_BASIC(visit) \
 	visit(d3d9)
+#endif
 #else
 #define VISIT_DLLS_BASIC(visit) \
 	visit(d3d8) \
@@ -71,6 +77,8 @@ typedef void(WINAPI* DxWrapperLoggingProc)(const char* LogMessage);
 #include "dinput.h"
 #include "dinput8.h"
 #include "dsound.h"
+#elif defined(DINPUT8)
+#include "dinput8.h"
 #endif
 #ifdef STUB
 #include "bcrypt.h"
@@ -124,12 +132,16 @@ namespace dinput
 	VISIT_SHARED_DINPUT_PROCS(DECLARE_PROC_VARIABLES_SHARED);
 	HMODULE Load(const char *ProxyDll, const char *MyDllName);
 }
+#endif
+#if !defined(D3D9_ONLY) || defined(DINPUT8)
 namespace dinput8
 {
 	VISIT_PROCS_DINPUT8(DECLARE_PROC_VARIABLES);
 	VISIT_SHARED_DINPUT8_PROCS(DECLARE_PROC_VARIABLES_SHARED);
 	HMODULE Load(const char *ProxyDll, const char *MyDllName);
 }
+#endif
+#ifndef D3D9_ONLY
 namespace d3d8
 {
 	VISIT_PROCS_D3D8(DECLARE_PROC_VARIABLES);
