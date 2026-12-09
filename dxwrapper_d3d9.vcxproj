@@ -49,7 +49,7 @@
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
-      <PreprocessorDefinitions>WIN32;_WIN64;_AMD64_;NDEBUG;_WINDLL;WINVER=0x0601;_WIN32_WINNT=0x0601;DISABLE_COMMON_LOGGING;D3D9_ONLY;DXWND;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_WIN64;_AMD64_;NDEBUG;_WINDLL;WINVER=0x0601;_WIN32_WINNT=0x0601;DISABLE_COMMON_LOGGING;D3D9_ONLY;DINPUT8;DXWND;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <WarningLevel>Level4</WarningLevel>
       <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
@@ -86,7 +86,7 @@ cmd /q /c "cd /D ""$(ProjectDir)Dllmain\"" &amp;&amp; del Build.txt"
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
-      <PreprocessorDefinitions>WIN32;_WIN64;_AMD64_;_DEBUG;_WINDLL;WINVER=0x0601;_WIN32_WINNT=0x0601;D3D9_ONLY;DXWND;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_WIN64;_AMD64_;_DEBUG;_WINDLL;WINVER=0x0601;_WIN32_WINNT=0x0601;D3D9_ONLY;DINPUT8;DXWND;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
       <WarningLevel>Level4</WarningLevel>
       <Optimization>Disabled</Optimization>
@@ -129,6 +129,12 @@ cmd /q /c "cd /D ""$(ProjectDir)Dllmain\"" &amp;&amp; del Build.txt"
     <ClCompile Include="d3d9\IDirect3DVolume9.cpp" />
     <ClCompile Include="d3d9\IDirect3DVolumeTexture9.cpp" />
     <ClCompile Include="d3d9\InterfaceQuery.cpp" />
+    <ClCompile Include="dinput8\dinput8.cpp" />
+    <ClCompile Include="dinput8\IDirectInput8.cpp" />
+    <ClCompile Include="dinput8\IDirectInputDevice8.cpp" />
+    <ClCompile Include="dinput8\IDirectInputEffect8.cpp" />
+    <ClCompile Include="IClassFactory\IClassFactory.cpp" />
+    <ClCompile Include="External\dinputto8\ClassFactory.cpp" />
     <ClCompile Include="Dllmain\Dllmain.cpp" />
     <ClCompile Include="External\detours\src\detours.cpp" />
     <ClCompile Include="External\detours\src\modules.cpp" />

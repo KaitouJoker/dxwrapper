@@ -105,7 +105,7 @@ HRESULT m_IDirectInputDevice8::GetProperty(REFGUID rguidProp, LPDIPROPHEADER pdi
 		// Handle mouse input buffer size
 		if (IsMouse && Config.FixHighFrequencyMouse)
 		{
-			if ((DWORD)&rguidProp == (DWORD)&DIPROP_BUFFERSIZE && RequestedMouseBufferSize)
+			if ((ULONG_PTR)&rguidProp == (ULONG_PTR)&DIPROP_BUFFERSIZE && RequestedMouseBufferSize)
 			{
 				if (pdiph && pdiph->dwSize == sizeof(DIPROPDWORD))
 				{
@@ -129,7 +129,7 @@ HRESULT m_IDirectInputDevice8::SetProperty(REFGUID rguidProp, LPCDIPROPHEADER pd
 		const DWORD dwMinBufferSize = 128;
 
 		// Verify buffer is large enough
-		if ((DWORD)&rguidProp == (DWORD)&DIPROP_BUFFERSIZE)
+		if ((ULONG_PTR)&rguidProp == (ULONG_PTR)&DIPROP_BUFFERSIZE)
 		{
 			if (pdiph && pdiph->dwSize == sizeof(DIPROPDWORD))
 			{
@@ -172,7 +172,7 @@ HRESULT m_IDirectInputDevice8::SetProperty(REFGUID rguidProp, LPCDIPROPHEADER pd
 		}
 
 		// Override deadzone for mice
-		if ((DWORD)&rguidProp == (DWORD)&DIPROP_DEADZONE)
+		if ((ULONG_PTR)&rguidProp == (ULONG_PTR)&DIPROP_DEADZONE)
 		{
 			return DI_OK;
 		}
@@ -185,7 +185,16 @@ HRESULT m_IDirectInputDevice8::Acquire()
 {
 	Logging::LogDebug() << __FUNCTION__ << " (" << this << ")";
 
-	return ProxyInterface->Acquire();
+	HRESULT hr = ProxyInterface->Acquire();
+	if (FAILED(hr) && IsKeyboard)
+	{
+		ScopedCriticalSection ThreadLock(&dics);
+		if (KartSimShm.IsActiveOrPending())
+		{
+			return DI_OK;
+		}
+	}
+	return hr;
 }
 
 HRESULT m_IDirectInputDevice8::Unacquire()
@@ -198,6 +207,12 @@ HRESULT m_IDirectInputDevice8::Unacquire()
 HRESULT m_IDirectInputDevice8::GetDeviceState(DWORD cbData, LPVOID lpvData)
 {
 	Logging::LogDebug() << __FUNCTION__ << " (" << this << ")";
+
+	if (IsKeyboard)
+	{
+		ScopedCriticalSection ThreadLock(&dics);
+		return KartSimShm.ProcessGetDeviceState(ProxyInterface, ProcessID, cbData, lpvData);
+	}
 
 	HRESULT hr = ProxyInterface->GetDeviceState(cbData, lpvData);
 
@@ -424,6 +439,15 @@ HRESULT m_IDirectInputDevice8::GetDeviceData(DWORD cbObjectData, LPDIDEVICEOBJEC
 {
 	Logging::LogDebug() << __FUNCTION__ << " (" << this << ")";
 
+	if (IsKeyboard)
+	{
+		ScopedCriticalSection ThreadLock(&dics);
+		if (KartSimShm.IsActiveOrPending() || !Config.FilterNonActiveInput)
+		{
+			return KartSimShm.ProcessGetDeviceData(ProxyInterface, ProcessID, cbObjectData, rgdod, pdwInOut, dwFlags);
+		}
+	}
+
 	if (Config.FilterNonActiveInput && pdwInOut)
 	{
 		// Check foreground window's process and don't copy device data if process is not active
@@ -492,6 +516,10 @@ HRESULT m_IDirectInputDevice8::SetDataFormat(LPCDIDATAFORMAT lpdf)
 
 	if (SUCCEEDED(hr))
 	{
+		if (!IsMouse && lpdf && lpdf->dwDataSize == 256 && lpdf->dwNumObjs >= 256)
+		{
+			IsKeyboard = true;
+		}
 		if (IsMouse && lpdf && lpdf->rgodf && lpdf->dwNumObjs)
 		{
 			for (DWORD i = 0; i < lpdf->dwNumObjs; i++)
@@ -567,6 +595,11 @@ HRESULT m_IDirectInputDevice8::RunControlPanel(HWND hwndOwner, DWORD dwFlags)
 HRESULT m_IDirectInputDevice8::Initialize(HINSTANCE hinst, DWORD dwVersion, REFGUID rguid)
 {
 	Logging::LogDebug() << __FUNCTION__ << " (" << this << ")";
+
+	if (IsEqualGUID(GUID_SysKeyboard, rguid) || IsEqualGUID(GUID_SysKeyboardEm, rguid) || IsEqualGUID(GUID_SysKeyboardEm2, rguid))
+	{
+		IsKeyboard = true;
+	}
 
 	return ProxyInterface->Initialize(hinst, dwVersion, rguid);
 }

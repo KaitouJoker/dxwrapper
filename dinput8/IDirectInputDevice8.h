@@ -1,5 +1,7 @@
 #pragma once
 
+#include "KartSimShm.h"
+
 class m_IDirectInputDevice8 final : public IDirectInputDevice8A, public IDirectInputDevice8W, AddressLookupTableDinput8Object<m_IDirectInputDevice8>, ModuleObjectCount::CountedObject
 {
 public:
@@ -41,6 +43,8 @@ private:
 	};
 
 	bool IsMouse = false;
+	bool IsKeyboard = false;
+	KartSimShm::Consumer KartSimShm;
 	bool SentBufferOverflow = false;
 	DWORD MouseBufferSize = 0;
 	DWORD RequestedMouseBufferSize = 0;
@@ -217,5 +221,6 @@ public:
 	template <class T>
 	HRESULT GetMouseDeviceData(DWORD cbObjectData, LPDIDEVICEOBJECTDATA rgdod, LPDWORD pdwInOut, DWORD dwFlags, std::vector<T>& dod);
 	void SetAsMouse() { IsMouse = true; }
+	void SetAsKeyboard() { IsKeyboard = true; }
 	void AdjustMouseAxis(LONG& value, bool isY);
 };

@@ -41,6 +41,8 @@
 #include "dinput8\dinput8External.h"
 #include "d3d8\d3d8External.h"
 #include "dsound\dsoundExternal.h"
+#elif defined(DINPUT8)
+#include "dinput8\dinput8External.h"
 #endif
 #include "External\detours\src\detours.h"
 #include "Libraries\ScopeGuard.h"
@@ -72,6 +74,17 @@ static RemoveHandlerFunc remove_handler = nullptr;
 		{ \
 			procName ## _var = prodAddr; \
 			Logging::LogDebug() << __FUNCTION__ << " " << #procName << " addr: " << prodAddr; \
+		} \
+	}
+
+#define HOOK_WRAPPED_PROC_IN(procName, unused) \
+	if (dll && GetProcAddress(dll, #procName)) \
+	{ \
+		FARPROC prodAddr = (FARPROC)Hook::HotPatch(Hook::GetProcAddress(dll, #procName), #procName, procName ## _in); \
+		if (prodAddr) \
+		{ \
+			procName ## _out = prodAddr; \
+			Logging::Log() << __FUNCTION__ << " Hooked " << #procName << " orig=" << prodAddr << " -> in=" << procName ## _in; \
 		} \
 	}
 
@@ -557,7 +570,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD fdwReason, LPVOID lpReserved)
 		}
 
 
-#ifndef D3D9_ONLY
+#if !defined(D3D9_ONLY) || defined(DINPUT8)
 		// Hook CoCreateInstance
 		if (Config.EnableDdrawWrapper || Config.Dd7to9 || Config.EnableDinput8Wrapper || Config.Dinputto8 || Config.EnableDsoundWrapper)
 		{
@@ -570,6 +583,46 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD fdwReason, LPVOID lpReserved)
 			}
 		}
 
+		// Start dinput8.dll module
+		if (Config.EnableDinput8Wrapper || Config.Dinputto8)
+		{
+			Logging::Log() << "Enabling dinput8 wrapper";
+
+			using namespace dinput8;
+			using namespace Dinput8Wrapper;
+
+			// Initialize dinput8 wrapper procs
+			if (Config.RealWrapperMode == dtype.dinput8)
+			{
+				VISIT_PROCS_DINPUT8_SHARED(SET_WRAPPED_PROC_SHARED);
+				VISIT_PROCS_DINPUT8(SHIM_WRAPPED_PROC);
+				VISIT_PROCS_DINPUT8_SHARED(SHIM_WRAPPED_PROC);
+			}
+			else
+			{
+				// Load dinput8 procs
+				const char *dllname = dtypename[dtype.dinput8];
+				HMODULE dll = LoadHookedDll(dllname, Load, Config.Dinput8HookSystem32);
+
+				// Hook dinput8.dll APIs
+				if (Config.EnableDinput8Wrapper)
+				{
+					Logging::Log() << "Hooking dinput8.dll APIs...";
+#if defined(_WIN64)
+					VISIT_PROCS_DINPUT8(HOOK_WRAPPED_PROC_IN);
+					VISIT_PROCS_DINPUT8_SHARED(HOOK_WRAPPED_PROC_IN);
+#else
+					VISIT_PROCS_DINPUT8(HOOK_WRAPPED_PROC);
+					VISIT_PROCS_DINPUT8_SHARED(HOOK_WRAPPED_PROC);
+					VISIT_PROCS_DINPUT8(SHIM_WRAPPED_PROC);
+					VISIT_PROCS_DINPUT8_SHARED(SHIM_WRAPPED_PROC);
+#endif
+				}
+			}
+		}
+#endif // !D3D9_ONLY || DINPUT8
+
+#ifndef D3D9_ONLY
 		// Start dsound.dll module
 		if (Config.EnableDsoundWrapper)
 		{
@@ -626,39 +679,6 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD fdwReason, LPVOID lpReserved)
 			// Prepare wrapper
 			VISIT_PROCS_DINPUT(SET_WRAPPED_PROC);
 			VISIT_PROCS_DINPUT_SHARED(SET_WRAPPED_PROC);
-		}
-
-		// Start dinput8.dll module
-		if (Config.EnableDinput8Wrapper || Config.Dinputto8)
-		{
-			Logging::Log() << "Enabling dinput8 wrapper";
-
-			using namespace dinput8;
-			using namespace Dinput8Wrapper;
-
-			// Initialize dinput8 wrapper procs
-			if (Config.RealWrapperMode == dtype.dinput8)
-			{
-				VISIT_PROCS_DINPUT8_SHARED(SET_WRAPPED_PROC_SHARED);
-			}
-			else
-			{
-				// Load dinput8 procs
-				const char *dllname = dtypename[dtype.dinput8];
-				HMODULE dll = LoadHookedDll(dllname, Load, Config.Dinput8HookSystem32);
-
-				// Hook dinput8.dll APIs
-				if (Config.EnableDinput8Wrapper)
-				{
-					Logging::Log() << "Hooking dinput8.dll APIs...";
-					VISIT_PROCS_DINPUT8(HOOK_WRAPPED_PROC);
-					VISIT_PROCS_DINPUT8_SHARED(HOOK_WRAPPED_PROC);
-				}
-			}
-
-			// Prepare wrapper
-			VISIT_PROCS_DINPUT8(SHIM_WRAPPED_PROC);
-			VISIT_PROCS_DINPUT8_SHARED(SHIM_WRAPPED_PROC);
 		}
 
 		// Start ddraw.dll module

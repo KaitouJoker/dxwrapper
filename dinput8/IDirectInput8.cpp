@@ -92,10 +92,15 @@ HRESULT m_IDirectInput8::CreateDeviceT(T* ProxyInterfaceT, REFGUID rguid, V lplp
 		m_IDirectInputDevice8* DIDevice = new m_IDirectInputDevice8(ProxyDevice);
 
 		bool isMouse = false;
+		bool isKeyboard = false;
 
 		if (IsEqualGUID(GUID_SysMouse, rguid) || IsEqualGUID(GUID_SysMouseEm, rguid) || IsEqualGUID(GUID_SysMouseEm2, rguid))
 		{
 			isMouse = true;
+		}
+		else if (IsEqualGUID(GUID_SysKeyboard, rguid) || IsEqualGUID(GUID_SysKeyboardEm, rguid) || IsEqualGUID(GUID_SysKeyboardEm2, rguid))
+		{
+			isKeyboard = true;
 		}
 		else
 		{
@@ -108,12 +113,20 @@ HRESULT m_IDirectInput8::CreateDeviceT(T* ProxyInterfaceT, REFGUID rguid, V lplp
 				{
 					isMouse = true;
 				}
+				else if (GET_DIDEVICE_TYPE(caps.dwDevType) == DI8DEVTYPE_KEYBOARD)
+				{
+					isKeyboard = true;
+				}
 			}
 		}
 
 		if (isMouse)
 		{
 			DIDevice->SetAsMouse();
+		}
+		else if (isKeyboard)
+		{
+			DIDevice->SetAsKeyboard();
 		}
 
 		REFGUID riid = std::is_same_v<T, IDirectInput8A> ? IID_IDirectInputDevice8A : IID_IDirectInputDevice8W;
