@@ -592,6 +592,70 @@ FARPROC Utils::SleepEx_out = nullptr;
 typedef void(WINAPI* SleepProc)(DWORD dwMilliseconds);
 typedef DWORD(WINAPI* SleepExProc)(DWORD dwMilliseconds, BOOL bAlertable);
 
+void Utils::SleepHighResMS(DWORD ms)
+{
+	if (ms == 0)
+	{
+		Sleep(0);
+		return;
+	}
+
+	struct HighResTimerHolder
+	{
+		HANDLE hTimer = nullptr;
+		bool initialized = false;
+
+		HANDLE Get()
+		{
+			if (!initialized)
+			{
+				initialized = true;
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+				constexpr DWORD kCreateWaitableTimerHighRes = 0x00000002;
+#else
+				constexpr DWORD kCreateWaitableTimerHighRes = CREATE_WAITABLE_TIMER_HIGH_RESOLUTION;
+#endif
+				typedef HANDLE(WINAPI* pfnCreateWaitableTimerExW)(LPSECURITY_ATTRIBUTES, LPCWSTR, DWORD, DWORD);
+				HMODULE hKernel32 = GetModuleHandleA("kernel32.dll");
+				if (hKernel32)
+				{
+					auto pCreate = reinterpret_cast<pfnCreateWaitableTimerExW>(
+						GetProcAddress(hKernel32, "CreateWaitableTimerExW"));
+					if (pCreate)
+					{
+						hTimer = pCreate(nullptr, nullptr, kCreateWaitableTimerHighRes, TIMER_ALL_ACCESS);
+					}
+				}
+			}
+			return hTimer;
+		}
+
+		~HighResTimerHolder()
+		{
+			if (hTimer)
+			{
+				CloseHandle(hTimer);
+				hTimer = nullptr;
+			}
+		}
+	};
+
+	static thread_local HighResTimerHolder s_timer;
+	HANDLE hTimer = s_timer.Get();
+	if (hTimer)
+	{
+		LARGE_INTEGER dueTime = {};
+		dueTime.QuadPart = -static_cast<LONGLONG>(ms) * 10000LL;
+		if (SetWaitableTimer(hTimer, &dueTime, 0, nullptr, nullptr, FALSE))
+		{
+			WaitForSingleObject(hTimer, ms + 50);
+			return;
+		}
+	}
+
+	RealSleep(ms > 1 ? 1 : 0);
+}
+
 void Utils::RealSleep(DWORD dwMilliseconds)
 {
 	SleepProc realSleep = reinterpret_cast<SleepProc>(Sleep_out);

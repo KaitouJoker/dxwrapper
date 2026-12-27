@@ -1144,13 +1144,20 @@ HRESULT m_IDirect3DDevice9Ex::SetRenderTarget(THIS_ DWORD RenderTargetIndex, IDi
 
 	if (SUCCEEDED(hr))
 	{
-		if (DeviceDetails.DeviceMultiSampleFlag && RenderTargetIndex == 0 && pSurface)
+		if (hotFlags.deviceMultiSampleFlag)
 		{
-			D3DSURFACE_DESC Desc = {};
-
-			if (SUCCEEDED(pSurface->GetDesc(&Desc)))
+			if (RenderTargetIndex < 4)
 			{
-				msaa.RenderTargetNonMultiSampled = (Desc.MultiSampleType == D3DMULTISAMPLE_NONE);
+				msaa.boundRT[RenderTargetIndex] = pSurface;
+			}
+			if (RenderTargetIndex == 0 && pSurface)
+			{
+				D3DSURFACE_DESC Desc = {};
+
+				if (SUCCEEDED(pSurface->GetDesc(&Desc)))
+				{
+					msaa.RenderTargetNonMultiSampled = (Desc.MultiSampleType == D3DMULTISAMPLE_NONE);
+				}
 			}
 		}
 	}
@@ -1592,16 +1599,18 @@ HRESULT m_IDirect3DDevice9Ex::SetTexture(DWORD Stage, IDirect3DBaseTexture9* pTe
 
 	bool isTexCube = false;
 	bool isForcedMipMapTexture = false;
+	m_IDirect3DTexture9* pTex2DWrapper = nullptr;
 	if (pTexture)
 	{
 		switch (pTexture->GetType())
 		{
 		case D3DRTYPE_TEXTURE:
+			pTex2DWrapper = static_cast<m_IDirect3DTexture9*>(pTexture);
 			if (hotFlags.forceMipMapUsage)
 			{
-				isForcedMipMapTexture = static_cast<m_IDirect3DTexture9*>(pTexture)->ForcingMipMaps();
+				isForcedMipMapTexture = pTex2DWrapper->ForcingMipMaps();
 			}
-			pTexture = static_cast<m_IDirect3DTexture9*>(pTexture)->GetProxyInterface();
+			pTexture = pTex2DWrapper->GetProxyInterface();
 			break;
 		case D3DRTYPE_VOLUMETEXTURE:
 			pTexture = static_cast<m_IDirect3DVolumeTexture9*>(pTexture)->GetProxyInterface();
@@ -1619,11 +1628,23 @@ HRESULT m_IDirect3DDevice9Ex::SetTexture(DWORD Stage, IDirect3DBaseTexture9* pTe
 
 	if (SUCCEEDED(hr))
 	{
+		if (hotFlags.deviceMultiSampleFlag && Stage < MAX_TEXTURE_STAGES)
+		{
+			msaa.boundTex[Stage] = pTex2DWrapper;
+		}
 		if (hotFlags.envCubeMapFix)
 		{
 			if (Stage < MAX_TEXTURE_STAGES)
 			{
 				isTextureCubeMap[Stage] = isTexCube;
+				if (isTexCube)
+				{
+					cubeTexMask |= static_cast<uint8_t>(1u << Stage);
+				}
+				else
+				{
+					cubeTexMask &= static_cast<uint8_t>(~(1u << Stage));
+				}
 			}
 			if (Stage == 0)
 			{
@@ -1655,13 +1676,27 @@ HRESULT m_IDirect3DDevice9Ex::SetTextureStageState(DWORD Stage, D3DTEXTURESTAGES
 
 	if (hotFlags.envCubeMapFix && SUCCEEDED(hr) && Stage < MAX_TEXTURE_STAGES)
 	{
-		if (Type == D3DTSS_TEXCOORDINDEX)
+		if (Type == D3DTSS_TEXCOORDINDEX || Type == D3DTSS_TEXTURETRANSFORMFLAGS)
 		{
-			texCoordIndex[Stage] = Value;
-		}
-		else if (Type == D3DTSS_TEXTURETRANSFORMFLAGS)
-		{
-			texTransformFlags[Stage] = Value;
+			if (Type == D3DTSS_TEXCOORDINDEX)
+			{
+				texCoordIndex[Stage] = Value;
+			}
+			else
+			{
+				texTransformFlags[Stage] = Value;
+			}
+
+			const bool tciCube = (texCoordIndex[Stage] == D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR || texCoordIndex[Stage] == D3DTSS_TCI_CAMERASPACENORMAL) &&
+				((texTransformFlags[Stage] & D3DTTFF_COUNT3) || (texTransformFlags[Stage] & D3DTTFF_COUNT4));
+			if (tciCube)
+			{
+				tciCubeMask |= static_cast<uint8_t>(1u << Stage);
+			}
+			else
+			{
+				tciCubeMask &= static_cast<uint8_t>(~(1u << Stage));
+			}
 		}
 	}
 
@@ -2641,51 +2676,78 @@ void m_IDirect3DDevice9Ex::ApplyPreDrawFixes()
 	// Handle render target and depth stencil mismatch
 	if (hotFlags.deviceMultiSampleFlag)
 	{
+		if (!msaa.shadowStateValid)
+		{
+			for (DWORD x = 0; x < 4; x++)
+			{
+				ComPtr<m_IDirect3DSurface9> pSurface;
+				if (SUCCEEDED(GetRenderTarget(x, reinterpret_cast<IDirect3DSurface9**>(pSurface.GetAddressOf()))) && pSurface.Get())
+				{
+					msaa.boundRT[x] = pSurface.Get();
+				}
+				else
+				{
+					msaa.boundRT[x] = nullptr;
+				}
+			}
+
+			for (DWORD x = 0; x < MAX_TEXTURE_STAGES; x++)
+			{
+				msaa.boundTex[x] = nullptr;
+				ComPtr<IDirect3DBaseTexture9> pBaseTexture;
+				if (SUCCEEDED(ProxyInterface->GetTexture(x, pBaseTexture.GetAddressOf())) && pBaseTexture.Get())
+				{
+					IDirect3DBaseTexture9* pRawTex = pBaseTexture.Get();
+					if (pRawTex->GetType() == D3DRTYPE_TEXTURE)
+					{
+						pBaseTexture.Detach();
+						if (auto* wrapper = ProxyAddressLookupTable9.FindAddress<m_IDirect3DTexture9>(pRawTex))
+						{
+							msaa.boundTex[x] = wrapper;
+							wrapper->Release();
+						}
+						else
+						{
+							pRawTex->Release();
+						}
+					}
+				}
+			}
+
+			msaa.shadowStateValid = true;
+		}
+
 		msaa.RenderTarget = nullptr;
 		msaa.MultiSampleMismatch = msaa.RenderTargetNonMultiSampled && !msaa.DepthStencilNonMultiSampled && !msaa.NullDepthStencil;
 
-		if (msaa.MultiSampleMismatch)
+		if (msaa.MultiSampleMismatch && msaa.boundRT[0])
 		{
-			ComPtr<m_IDirect3DSurface9> pSurface;
-			if (SUCCEEDED(GetRenderTarget(0, reinterpret_cast<IDirect3DSurface9**>(pSurface.GetAddressOf()))) && pSurface.Get())
+			m_IDirect3DSurface9* pSurface = msaa.boundRT[0];
+			LPDIRECT3DSURFACE9 pRenderTarget = pSurface->GetMultiSampledSurface();
+			if (pRenderTarget && pRenderTarget != pSurface->GetProxyInterface())
 			{
-				LPDIRECT3DSURFACE9 pRenderTarget = pSurface->GetMultiSampledSurface();
-				if (pRenderTarget && pRenderTarget != pSurface->GetProxyInterface())
-				{
-					msaa.RenderTarget = pSurface.Get();
+				msaa.RenderTarget = pSurface;
 
-					if (FAILED(ProxyInterface->SetRenderTarget(0, pRenderTarget)))
-					{
-						LOG_LIMIT(100, __FUNCTION__ << " Warning: failed to set emulated render target!");
-					}
+				if (FAILED(ProxyInterface->SetRenderTarget(0, pRenderTarget)))
+				{
+					LOG_LIMIT(100, __FUNCTION__ << " Warning: failed to set emulated render target!");
 				}
 			}
 		}
 
 		for (DWORD x = 1; x < 4; x++)
 		{
-			ComPtr<m_IDirect3DSurface9> pSurface;
-			if (SUCCEEDED(GetRenderTarget(x, reinterpret_cast<IDirect3DSurface9**>(pSurface.GetAddressOf()))) && pSurface.Get())
+			if (msaa.boundRT[x])
 			{
-				pSurface->PrepareWritingToSurface(true);
+				msaa.boundRT[x]->PrepareWritingToSurface(true);
 			}
 		}
 
-		for (DWORD x = 0; x < 8; x++)
+		for (DWORD x = 0; x < MAX_TEXTURE_STAGES; x++)
 		{
-			ComPtr<IDirect3DBaseTexture9> pBaseTexture;
-
-			if (SUCCEEDED(ProxyInterface->GetTexture(x, pBaseTexture.GetAddressOf())) && pBaseTexture.Get())
+			if (msaa.boundTex[x])
 			{
-				if (pBaseTexture->GetType() == D3DRTYPE_TEXTURE)
-				{
-					IDirect3DTexture9* pTexture = static_cast<IDirect3DTexture9*>(pBaseTexture.Get());
-
-					if (auto* wrapper = ProxyAddressLookupTable9.FindAddress<m_IDirect3DTexture9>(pTexture))
-					{
-						wrapper->PrepareReadingFromTexture();
-					}
-				}
+				msaa.boundTex[x]->PrepareReadingFromTexture();
 			}
 		}
 	}
@@ -3626,8 +3688,17 @@ void m_IDirect3DDevice9Ex::ReleaseResources(bool isReset)
 		std::fill(std::begin(isTransformCubeMap), std::end(isTransformCubeMap), false);
 		std::fill(std::begin(texCoordIndex), std::end(texCoordIndex), 0);
 		std::fill(std::begin(texTransformFlags), std::end(texTransformFlags), 0);
+		cubeTexMask = 0;
+		cubeXformMask = 0;
+		tciCubeMask = 0;
 		isBlankTextureUsed = false;
 		pCurrentTexture = nullptr;
+
+		// Invalidate MSAA shadow bindings
+		msaa.shadowStateValid = false;
+		msaa.RenderTarget = nullptr;
+		std::fill(std::begin(msaa.boundRT), std::end(msaa.boundRT), nullptr);
+		std::fill(std::begin(msaa.boundTex), std::end(msaa.boundTex), nullptr);
 
 		// For CacheClipPlane
 		isClipPlaneSet = false;
@@ -3684,6 +3755,14 @@ void m_IDirect3DDevice9Ex::CheckTransformForCubeMap(D3DTRANSFORMSTATETYPE State,
 
 			// Store cube map detection result
 			isTransformCubeMap[stage] = isCubeMap;
+			if (isCubeMap)
+			{
+				cubeXformMask |= static_cast<uint8_t>(1u << stage);
+			}
+			else
+			{
+				cubeXformMask &= static_cast<uint8_t>(~(1u << stage));
+			}
 		}
 	}
 }
@@ -3691,30 +3770,12 @@ void m_IDirect3DDevice9Ex::CheckTransformForCubeMap(D3DTRANSFORMSTATETYPE State,
 // Check if an environment cube map is being used
 bool m_IDirect3DDevice9Ex::CheckTextureStageForCubeMap() const
 {
-	for (DWORD i = 0; i < MAX_TEXTURE_STAGES; i++)
-	{
-		if ((texCoordIndex[i] == D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR || texCoordIndex[i] == D3DTSS_TCI_CAMERASPACENORMAL) &&
-			((texTransformFlags[i] & D3DTTFF_COUNT3) || (texTransformFlags[i] & D3DTTFF_COUNT4)))
-		{
-			return true;
-		}
-	}
-	return false;
+	return tciCubeMask != 0;
 }
 
 void m_IDirect3DDevice9Ex::SetEnvironmentCubeMapTexture()
 {
-	const bool isCubeMap = CheckTextureStageForCubeMap() ||
-		[&]() {
-		for (int i = 0; i < MAX_TEXTURE_STAGES; ++i)
-		{
-			if (isTextureCubeMap[i] || isTransformCubeMap[i])
-			{
-				return true;
-			}
-		}
-		return false;
-		}();
+	const bool isCubeMap = ((cubeTexMask | cubeXformMask | tciCubeMask) != 0);
 
 	if (isCubeMap && pCurrentTexture == nullptr)
 	{
@@ -3785,6 +3846,8 @@ void m_IDirect3DDevice9Ex::ReInitInterface()
 			hotFlags.flipExActive = (pp.SwapEffect == D3DSWAPEFFECT_FLIPEX) ? 1 : 0;
 		}
 	}
+	++m_flipExEpoch;
+	msaa.shadowStateValid = false;
 
 	if (Config.D3d9to9Ex && !hotFlags.isForcingD3d9to9Ex)
 	{

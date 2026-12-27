@@ -98,15 +98,18 @@ bool WriteMemory::WriteAllByteMemory()
 		std::vector<byte> tmpArray;
 		if (Config.MemoryInfo[x].AddressPointer && Config.MemoryInfo[x].Bytes.size())
 		{
-			// Backup memory
+			// Backup memory (only protect target address, never heap vector)
 			if (Config.ResetMemoryAfter > 0)
 			{
 				tmpArray.resize(Config.MemoryInfo[x].Bytes.size(), '\0');
-				if (!UpdateMemoryAddress(&tmpArray[0], Config.MemoryInfo[x].AddressPointer, Config.MemoryInfo[x].Bytes.size()))
+				DWORD dwPrevProtect = 0;
+				if (!VirtualProtect(Config.MemoryInfo[x].AddressPointer, Config.MemoryInfo[x].Bytes.size(), PAGE_EXECUTE_READ, &dwPrevProtect))
 				{
 					Logging::Log() << __FUNCTION__ << " Failed to backup memory...";
 					return false;
 				}
+				memcpy(tmpArray.data(), Config.MemoryInfo[x].AddressPointer, Config.MemoryInfo[x].Bytes.size());
+				VirtualProtect(Config.MemoryInfo[x].AddressPointer, Config.MemoryInfo[x].Bytes.size(), dwPrevProtect, &dwPrevProtect);
 			}
 
 			// Write bytes to memory
@@ -116,14 +119,10 @@ bool WriteMemory::WriteAllByteMemory()
 				return false;
 			}
 
-			// Prepare new memory to be written
+			// Prepare new memory to be written (heap-to-heap copy)
 			if (Config.ResetMemoryAfter > 0)
 			{
-				if (!UpdateMemoryAddress(&Config.MemoryInfo[x].Bytes[0], &tmpArray[0], Config.MemoryInfo[x].Bytes.size()))
-				{
-					Logging::Log() << __FUNCTION__ << " Failed to prepare new memory bytes...";
-					return false;
-				}
+				memcpy(Config.MemoryInfo[x].Bytes.data(), tmpArray.data(), Config.MemoryInfo[x].Bytes.size());
 			}
 		}
 	}

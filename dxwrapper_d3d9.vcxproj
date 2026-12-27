@@ -67,7 +67,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <AdditionalDependencies>msimg32.lib;Shlwapi.lib;oleacc.lib;wbemuuid.lib;winmm.lib;avrt.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>msimg32.lib;Shlwapi.lib;oleacc.lib;wbemuuid.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <ModuleDefinitionFile>Dllmain\d3d9.def</ModuleDefinitionFile>
       <OptimizeReferences>true</OptimizeReferences>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
@@ -100,7 +100,7 @@ cmd /q /c "cd /D ""$(ProjectDir)Dllmain\"" &amp;&amp; del Build.txt"
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <AdditionalDependencies>msimg32.lib;Shlwapi.lib;oleacc.lib;wbemuuid.lib;winmm.lib;avrt.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>msimg32.lib;Shlwapi.lib;oleacc.lib;wbemuuid.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <ModuleDefinitionFile>Dllmain\d3d9.def</ModuleDefinitionFile>
     </Link>
     <PreBuildEvent>
@@ -111,8 +111,6 @@ cmd /q /c "cd /D ""$(ProjectDir)Dllmain\"" &amp;&amp; del Build.txt"
   <ItemGroup>
     <ClCompile Include="d3d9\AddressLookupTable.cpp" />
     <ClCompile Include="d3d9\d3d9.cpp" />
-    <ClCompile Include="d3d9\d3d9ResourceDumper.cpp" />
-    <ClCompile Include="d3d9\DebugOverlay.cpp" />
     <ClCompile Include="d3d9\DeviceChecking.cpp" />
     <ClCompile Include="d3d9\IDirect3D9Ex.cpp" />
     <ClCompile Include="d3d9\IDirect3DCubeTexture9.cpp" />

@@ -132,5 +132,10 @@ HRESULT m_IDirect3DStateBlock9::Apply(THIS)
 		return D3DERR_INVALIDCALL;
 	}
 
-	return ProxyInterface->Apply();
+	HRESULT hr = ProxyInterface->Apply();
+	if (SUCCEEDED(hr) && m_pDeviceEx)
+	{
+		m_pDeviceEx->OnStateBlockApplied();
+	}
+	return hr;
 }

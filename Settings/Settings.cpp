@@ -348,88 +348,109 @@ void Settings::SetValue(char* name, char* value, bool* setting)
 // Set config from string (file)
 void __stdcall Settings::ParseCallback(char* name, char* value)
 {
-	// Check for the existance of certian values
-	if (!_stricmp(name, "DisableMaxWindowedMode"))
+	struct SettingEntry
 	{
-		Config.DisableMaxWindowedModeNotSet = false;
-	}
+		const char* name;
+		void (*apply)(char*, char*);
+	};
 
-	// For legacy settings
-	SET_LOCAL_VALUE(AutoFrameSkip);
-	SET_LOCAL_VALUE(DdrawOverrideRefreshRate);
-	SET_LOCAL_VALUE(DSoundCtrl);
-	SET_LOCAL_VALUE(EnvironmentMapCubeFix);
-	SET_LOCAL_VALUE(DDrawCompatExperimental);
-	SET_LOCAL_VALUE(DDrawCompat30);
-	SET_LOCAL_VALUE(DDrawCompat31);
-	SET_LOCAL_VALUE(DisableHighDPIScaling);
-	SET_LOCAL_VALUE(ForceDirect3D9On12);
-	SET_LOCAL_VALUE(ForceMipMapAutoGen);
+	static const auto& table = []() -> const std::vector<SettingEntry>& {
+		static std::vector<SettingEntry> entries;
+		entries.reserve(256);
 
-	if (!_stricmp(name, "DisableHighDPIScaling"))
-	{
-		DisableHighDPIScaling_Set = true;
-	}
+		auto addEntry = [](const char* key, void (*fn)(char*, char*)) {
+			entries.push_back({ key, fn });
+		};
 
-	// Set Value of local settings
-	VISIT_LOCAL_SETTINGS(SET_LOCAL_VALUE);
+		// Special case: DisableMaxWindowedMode clears DisableMaxWindowedModeNotSet AND applies AppCompatData value
+		addEntry("DisableMaxWindowedMode", [](char* n, char* v) {
+			Config.DisableMaxWindowedModeNotSet = false;
+			SetValue(n, v, &Config.DXPrimaryEmulation[AppCompatDataType.DisableMaxWindowedMode]);
+		});
 
-	// Set Value of normal config settings
-	VISIT_CONFIG_SETTINGS(SET_VALUE);
+		// Legacy local settings
+#define ADD_LOCAL_ENTRY(functionName) \
+		addEntry(#functionName, [](char* n, char* v) { SetValue(n, v, &functionName); });
 
-	// Set Value of AppCompatData LockColorkey setting
-	if (!_stricmp(name, "LockColorkey"))
-	{
-		SetValue(name, value, &Config.LockColorkey);
-		Config.DXPrimaryEmulation[AppCompatDataType.LockColorkey] = true;
-		return;
-	}
+		ADD_LOCAL_ENTRY(AutoFrameSkip);
+		ADD_LOCAL_ENTRY(DdrawOverrideRefreshRate);
+		ADD_LOCAL_ENTRY(DSoundCtrl);
+		ADD_LOCAL_ENTRY(EnvironmentMapCubeFix);
+		ADD_LOCAL_ENTRY(DDrawCompatExperimental);
+		ADD_LOCAL_ENTRY(DDrawCompat30);
+		ADD_LOCAL_ENTRY(DDrawCompat31);
+		ADD_LOCAL_ENTRY(DisableHighDPIScaling);
+		ADD_LOCAL_ENTRY(ForceDirect3D9On12);
+		ADD_LOCAL_ENTRY(ForceMipMapAutoGen);
 
-	// Set Value of AppCompatData config settings
-	VISIT_APPCOMPATDATA_SETTINGS(SET_APPCOMPATDATA_VALUE);
+		VISIT_LOCAL_SETTINGS(ADD_LOCAL_ENTRY);
+#undef ADD_LOCAL_ENTRY
 
-	// Set Value of Memory Hack config settings
-	if (!_stricmp(name, "VerificationAddress"))
+		// Normal config settings
+#define ADD_CONFIG_ENTRY(functionName) \
+		addEntry(#functionName, [](char* n, char* v) { SetValue(n, v, &Config.functionName); });
+
+		VISIT_CONFIG_SETTINGS(ADD_CONFIG_ENTRY);
+#undef ADD_CONFIG_ENTRY
+
+		// AppCompatData config settings
+#define ADD_APPCOMPATDATA_ENTRY(functionName) \
+		addEntry(#functionName, [](char* n, char* v) { SetValue(n, v, &Config.DXPrimaryEmulation[AppCompatDataType.functionName]); });
+
+		VISIT_APPCOMPATDATA_SETTINGS(ADD_APPCOMPATDATA_ENTRY);
+#undef ADD_APPCOMPATDATA_ENTRY
+
+		// Memory Hack config settings
+		addEntry("VerificationAddress", [](char* n, char* v) {
+			SetValue(n, v, &Config.VerifyMemoryInfo.AddressPointer);
+		});
+		addEntry("VerificationBytes", [](char* n, char* v) {
+			SetValue(n, v, &Config.VerifyMemoryInfo);
+		});
+		addEntry("AddressPointer", [](char* n, char* v) {
+			if (Config.MemoryInfo.size() < AddressPointerCount + 1)
+			{
+				MEMORYINFO newMemoryInfo;
+				Config.MemoryInfo.push_back(newMemoryInfo);
+			}
+			SetValue(n, v, &Config.MemoryInfo[AddressPointerCount++].AddressPointer);
+		});
+		addEntry("PatternString", [](char*, char* v) {
+			auto pattern = hook::pattern(v);
+			if (Config.MemoryInfo.size() < AddressPointerCount + 1)
+			{
+				MEMORYINFO newMemoryInfo;
+				Config.MemoryInfo.push_back(newMemoryInfo);
+			}
+			Config.MemoryInfo[AddressPointerCount].PatternString.assign(v);
+			Config.MemoryInfo[AddressPointerCount++].AddressPointer = pattern.size() > 0UL ? pattern.get(0).get<uint32_t*>(0) : nullptr;
+		});
+		addEntry("BytesToWrite", [](char* n, char* v) {
+			if (Config.MemoryInfo.size() < BytesToWriteCount + 1)
+			{
+				MEMORYINFO newMemoryInfo;
+				Config.MemoryInfo.push_back(newMemoryInfo);
+			}
+			SetValue(n, v, &Config.MemoryInfo[BytesToWriteCount++]);
+		});
+
+		// Stable sort + keep first entry on duplicate keys (preserves exact original precedence, e.g. DisableMaxWindowedMode, LockColorkey)
+		std::stable_sort(entries.begin(), entries.end(), [](const SettingEntry& a, const SettingEntry& b) {
+			return _stricmp(a.name, b.name) < 0;
+		});
+		entries.erase(std::unique(entries.begin(), entries.end(), [](const SettingEntry& a, const SettingEntry& b) {
+			return _stricmp(a.name, b.name) == 0;
+		}), entries.end());
+
+		return entries;
+	}();
+
+	auto it = std::lower_bound(table.begin(), table.end(), name, [](const SettingEntry& entry, const char* key) {
+		return _stricmp(entry.name, key) < 0;
+	});
+	if (it != table.end() && _stricmp(it->name, name) == 0)
 	{
-		SetValue(name, value, &Config.VerifyMemoryInfo.AddressPointer);
-		return;
-	}
-	if (!_stricmp(name, "VerificationBytes"))
-	{
-		SetValue(name, value, &Config.VerifyMemoryInfo);
-		return;
-	}
-	if (!_stricmp(name, "AddressPointer"))
-	{
-		if (Config.MemoryInfo.size() < AddressPointerCount + 1)
-		{
-			MEMORYINFO newMemoryInfo;
-			Config.MemoryInfo.push_back(newMemoryInfo);
-		}
-		SetValue(name, value, &Config.MemoryInfo[AddressPointerCount++].AddressPointer);
-		return;
-	}
-	if (!_stricmp(name, "PatternString"))
-	{
-		std::string PatterString(value);
-		auto pattern = hook::pattern(value);
-		if (Config.MemoryInfo.size() < AddressPointerCount + 1)
-		{
-			MEMORYINFO newMemoryInfo;
-			Config.MemoryInfo.push_back(newMemoryInfo);
-		}
-		Config.MemoryInfo[AddressPointerCount].PatternString.assign(value);
-		Config.MemoryInfo[AddressPointerCount++].AddressPointer = pattern.size() > 0UL ? pattern.get(0).get<uint32_t*>(0) : nullptr;
-		return;
-	}
-	if (!_stricmp(name, "BytesToWrite"))
-	{
-		if (Config.MemoryInfo.size() < BytesToWriteCount + 1)
-		{
-			MEMORYINFO newMemoryInfo;
-			Config.MemoryInfo.push_back(newMemoryInfo);
-		}
-		SetValue(name, value, &Config.MemoryInfo[BytesToWriteCount++]);
+		it->apply(name, value);
 		return;
 	}
 
@@ -558,7 +579,7 @@ void Settings::SetDefaultConfigSettings()
 	Config.SpinWaitPacing = 0;
 	Config.RenderThreadAffinity = 0;
 	Config.RenderThreadIdealCore = 1;
-	Config.GpuSchedulingPriority = 0;
+	Config.GpuSchedulingPriority = 1;
 	Config.TimerResolution100ns = 5000;
 	Config.PacingTelemetry = 0;
 	Config.UnlockFrameRate = 1;

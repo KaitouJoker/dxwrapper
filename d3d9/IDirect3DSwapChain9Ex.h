@@ -8,6 +8,20 @@ private:
 	m_IDirect3DDevice9Ex* m_pDeviceEx;
 	IID WrapperID;
 	bool m_isFlipExActive = false;
+	uint32_t m_flipExEpoch = 0;
+
+	inline void RefreshFlipExState()
+	{
+		m_isFlipExActive = false;
+		if (Config.FlipEx && ProxyInterface)
+		{
+			D3DPRESENT_PARAMETERS pp = {};
+			if (SUCCEEDED(ProxyInterface->GetPresentParameters(&pp)))
+			{
+				m_isFlipExActive = (pp.SwapEffect == D3DSWAPEFFECT_FLIPEX);
+			}
+		}
+	}
 
 	// Information
 	inline bool IsForcingD3d9to9Ex() const { return (Config.D3d9to9Ex && ProxyInterface == ProxyInterfaceEx); }
@@ -54,15 +68,8 @@ public:
 			WrapperID = riid;
 		}
 		ProxyInterfaceEx = reinterpret_cast<LPDIRECT3DSWAPCHAIN9EX>(ProxyInterface);
-		m_isFlipExActive = false;
-		if (Config.FlipEx && ProxyInterface)
-		{
-			D3DPRESENT_PARAMETERS pp = {};
-			if (SUCCEEDED(ProxyInterface->GetPresentParameters(&pp)))
-			{
-				m_isFlipExActive = (pp.SwapEffect == D3DSWAPEFFECT_FLIPEX);
-			}
-		}
+		RefreshFlipExState();
+		m_flipExEpoch = m_pDeviceEx ? m_pDeviceEx->GetFlipExEpoch() : 0;
 		if (Config.D3d9to9Ex && !IsForcingD3d9to9Ex())
 		{
 			LOG_LIMIT(3, __FUNCTION__ << " Warning: Creating non-Ex interface when using D3d9to9Ex!");

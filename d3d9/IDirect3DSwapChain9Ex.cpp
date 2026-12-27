@@ -80,6 +80,16 @@ HRESULT m_IDirect3DSwapChain9Ex::Present(THIS_ CONST RECT* pSourceRect, CONST RE
 
 	Utils::PacingTelemetryBegin();
 
+	if (Config.FlipEx && m_pDeviceEx)
+	{
+		uint32_t epoch = m_pDeviceEx->GetFlipExEpoch();
+		if (m_flipExEpoch != epoch)
+		{
+			RefreshFlipExState();
+			m_flipExEpoch = epoch;
+		}
+	}
+
 	if (m_isFlipExActive)
 	{
 		pSourceRect = nullptr;

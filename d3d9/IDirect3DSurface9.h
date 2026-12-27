@@ -7,6 +7,7 @@ private:
 	m_IDirect3DDevice9Ex* m_pDeviceEx;
 	const IID WrapperID = IID_IDirect3DSurface9;
 	D3DSURFACE_DESC Desc = {};
+	bool bDescCached = false;
 
 	// For multi-sampling
 	bool DeviceMultiSampleFlag = false;
@@ -22,6 +23,18 @@ private:
 		LPDIRECT3DSURFACE9 pSurface = nullptr;
 	} Emu;
 
+	inline bool EnsureDescCached()
+	{
+		if (!bDescCached)
+		{
+			if (FAILED(ProxyInterface->GetDesc(&Desc)))
+			{
+				return false;
+			}
+			bDescCached = true;
+		}
+		return true;
+	}
 	inline bool ShouldEmulateMultiSampledSurface();
 	inline bool ShouldEmulateNonMultiSampledSurface();
 	inline bool IsEmulatedSurfaceOutofDate() const;

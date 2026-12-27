@@ -42,6 +42,7 @@ namespace Utils
 	HANDLE WINAPI kernel_CreateThread(LPSECURITY_ATTRIBUTES lpThreadAttributes, SIZE_T dwStackSize, LPTHREAD_START_ROUTINE lpStartAddress, LPVOID lpParameter, DWORD dwCreationFlags, LPDWORD lpThreadId);
 	extern FARPROC Sleep_out;
 	extern FARPROC SleepEx_out;
+	void SleepHighResMS(DWORD ms);
 	void RealSleep(DWORD dwMilliseconds);
 	void WINAPI kernel_Sleep(DWORD dwMilliseconds);
 	DWORD WINAPI kernel_SleepEx(DWORD dwMilliseconds, BOOL bAlertable);
@@ -130,8 +131,15 @@ namespace Utils
 			return SSE2;
 			}();
 
-		// If remaining time is very small (e.g., 3 ms or less), use busy-wait with no operations
-		if (RemainingMS < 4 && supports_pause)
+		// Yield-only sentinel used by message/wait polling callers
+		if (RemainingMS == (DWORD)-1)
+		{
+			Sleep(0);
+			return;
+		}
+
+		// If remaining time is very small (< 2 ms), use busy-wait pause
+		if (RemainingMS < 2 && supports_pause)
 		{
 			// Use _mm_pause or __asm { nop } to prevent unnecessary CPU cycles
 #ifdef YieldProcessor
@@ -140,11 +148,15 @@ namespace Utils
 			_mm_pause();
 #endif
 		}
+		else if (RemainingMS >= 2)
+		{
+			// Sleep until ~1 ms before target using a high-resolution waitable timer when available
+			DWORD sleepMs = (RemainingMS - 1 > 1000) ? 1000 : (RemainingMS - 1);
+			SleepHighResMS(sleepMs);
+		}
 		else
 		{
-			// For larger remaining times, we can relax by yielding to the OS
-			// Sleep(0) yields without consuming CPU excessively
-			Sleep(0); // Let the OS schedule other tasks if there's significant time left
+			Sleep(0);
 		}
 	}
 }

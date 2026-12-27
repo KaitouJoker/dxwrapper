@@ -180,7 +180,19 @@ HRESULT m_IDirect3DSurface9::GetDesc(THIS_ D3DSURFACE_DESC *pDesc)
 {
 	Logging::LogDebug() << __FUNCTION__ << " (" << this << ")";
 
-	return ProxyInterface->GetDesc(pDesc);
+	if (pDesc && bDescCached)
+	{
+		*pDesc = Desc;
+		return D3D_OK;
+	}
+
+	HRESULT hr = ProxyInterface->GetDesc(pDesc);
+	if (SUCCEEDED(hr) && pDesc)
+	{
+		Desc = *pDesc;
+		bDescCached = true;
+	}
+	return hr;
 }
 
 HRESULT m_IDirect3DSurface9::LockRect(THIS_ D3DLOCKED_RECT* pLockedRect, CONST RECT* pRect, DWORD Flags)
@@ -255,6 +267,7 @@ HRESULT m_IDirect3DSurface9::ReleaseDC(THIS_ HDC hdc)
 void m_IDirect3DSurface9::InitInterface(m_IDirect3DDevice9Ex* Device, REFIID, void*)
 {
 	m_pDeviceEx = Device;
+	bDescCached = false;
 
 	DeviceMultiSampleFlag = m_pDeviceEx->GetDeviceMultiSampleFlag();
 	DeviceMultiSampleType = m_pDeviceEx->GetDeviceMultiSampleType();
@@ -329,7 +342,7 @@ bool m_IDirect3DSurface9::ShouldEmulateMultiSampledSurface()
 {
 	return (DeviceMultiSampleFlag &&
 		!pTextureContainer &&
-		SUCCEEDED(ProxyInterface->GetDesc(&Desc)) &&
+		EnsureDescCached() &&
 		Desc.MultiSampleType &&
 		(Desc.Usage & D3DUSAGE_RENDERTARGET) &&
 		(Desc.Pool == D3DPOOL_DEFAULT));
@@ -339,7 +352,7 @@ bool m_IDirect3DSurface9::ShouldEmulateNonMultiSampledSurface()
 {
 	return (DeviceMultiSampleFlag &&
 		pTextureContainer &&
-		SUCCEEDED(ProxyInterface->GetDesc(&Desc)) &&
+		EnsureDescCached() &&
 		!Desc.MultiSampleType &&
 		(Desc.Usage & D3DUSAGE_RENDERTARGET) &&
 		(Desc.Pool == D3DPOOL_DEFAULT) &&

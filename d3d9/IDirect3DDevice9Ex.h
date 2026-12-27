@@ -98,6 +98,9 @@ private:
 	bool isTransformCubeMap[MAX_TEXTURE_STAGES] = {};
 	DWORD texCoordIndex[MAX_TEXTURE_STAGES] = {};
 	DWORD texTransformFlags[MAX_TEXTURE_STAGES] = {};
+	uint8_t cubeTexMask = 0;
+	uint8_t cubeXformMask = 0;
+	uint8_t tciCubeMask = 0;
 	bool isBlankTextureUsed = false;
 	IDirect3DBaseTexture9* pCurrentTexture = nullptr;
 	IDirect3DCubeTexture9* BlankTexture = nullptr;
@@ -128,8 +131,13 @@ private:
 		bool RenderTargetNonMultiSampled = false;
 		bool DepthStencilNonMultiSampled = false;
 		bool NullDepthStencil = false;
+		bool shadowStateValid = false;
 		m_IDirect3DSurface9* RenderTarget = nullptr;
+		m_IDirect3DSurface9* boundRT[4] = {};
+		m_IDirect3DTexture9* boundTex[MAX_TEXTURE_STAGES] = {};
 	} msaa;
+
+	uint32_t m_flipExEpoch = 0;
 
 	struct {
 		uint8_t cacheClipPlane : 1;
@@ -389,6 +397,14 @@ public:
 	// Information functions
 	LPDIRECT3DDEVICE9 GetProxyInterface() const { return ProxyInterface; }
 	DWORD GetMaxAnisotropy() const { return MaxAnisotropy; }
+	uint32_t GetFlipExEpoch() const { return m_flipExEpoch; }
+	inline void OnStateBlockApplied()
+	{
+		if (hotFlags.deviceMultiSampleFlag)
+		{
+			msaa.shadowStateValid = false;
+		}
+	}
 	void ApplyPostPresentFixes();
 	void ExecuteSpinWaitPacing();
 	void IssueSpinWaitPacing();
