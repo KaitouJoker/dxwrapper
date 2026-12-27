@@ -33,26 +33,33 @@
 
 namespace WndProc
 {
-	volatile LONG State = 0;
+	SRWLOCK ListLock = SRWLOCK_INIT;
 
-	std::unordered_map<HWND, std::shared_ptr<DATASTRUCT>> WndProcList;
+	struct WNDPROC_ENTRY
+	{
+		std::shared_ptr<DATASTRUCT> Data;
+		bool IsUnicode = false;
+	};
+
+	std::unordered_map<HWND, WNDPROC_ENTRY> WndProcList;
 
 	std::atomic<bool> SwitchingResolution = false;
 
-	WNDPROC GetWndProc(HWND hWnd);
-	LONG_PTR SetWndProc(HWND hWnd, WNDPROC ProcAddress);
-	LRESULT CallWndProc(WNDPROC lpPrevWndFunc, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
+	WNDPROC GetWndProc(HWND hWnd, bool isUnicode);
+	LONG_PTR SetWndProc(HWND hWnd, bool isUnicode, WNDPROC ProcAddress);
+	LRESULT CallWndProc(bool isUnicode, WNDPROC lpPrevWndFunc, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
+	LRESULT DefWndProc(bool isUnicode, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
 	LRESULT DefWndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
 	bool IsExecutableAddress(void* address);
 
-	std::shared_ptr<DATASTRUCT> GetWndProctStruct(HWND hWnd);
+	bool GetWndProcEntry(HWND hWnd, std::shared_ptr<DATASTRUCT>& outData, bool& outIsUnicode);
 
 	bool IsForeground(HWND hWnd);
 
-	void HandleWindowFocus(HWND hWnd, std::shared_ptr<DATASTRUCT> pDataStruct, bool IsActivating);
-	void HandleClipMouseCursor(HWND hWnd, std::shared_ptr<DATASTRUCT> pDataStruct, bool IsActivating);
+	void HandleWindowFocus(HWND hWnd, DATASTRUCT* pDataStruct, bool IsActivating);
+	void HandleClipMouseCursor(HWND hWnd, DATASTRUCT* pDataStruct, bool IsActivating);
 
-	void SetKeyboardLayoutFocus(std::shared_ptr<DATASTRUCT> pDataStruct, bool IsActivating);
+	void SetKeyboardLayoutFocus(DATASTRUCT* pDataStruct, bool IsActivating);
 
 	LRESULT CALLBACK Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
 
@@ -60,12 +67,12 @@ namespace WndProc
 	{
 	private:
 		const HWND hWnd;
-		const std::shared_ptr<DATASTRUCT> pDataStruct;
+		DATASTRUCT* const pDataStruct;
 		const bool IsActivating;
 		const bool& FocusChanged;
 
 	public:
-		ScopedWindowFocusChange(HWND hWnd, const std::shared_ptr<DATASTRUCT> pDataStruct, const bool IsActivating, const bool& FocusChanged)
+		ScopedWindowFocusChange(HWND hWnd, DATASTRUCT* pDataStruct, const bool IsActivating, const bool& FocusChanged)
 			: hWnd(hWnd), pDataStruct(pDataStruct), IsActivating(IsActivating), FocusChanged(FocusChanged)
 		{
 		}
@@ -78,6 +85,27 @@ namespace WndProc
 			}
 		}
 	};
+
+	inline bool MessageNeedsStateQuery(UINT Msg)
+	{
+		switch (Msg)
+		{
+		case WM_ACTIVATEAPP:
+		case WM_ACTIVATE:
+		case WM_NCACTIVATE:
+		case WM_SETFOCUS:
+		case WM_KILLFOCUS:
+		case WM_SHOWWINDOW:
+		case WM_SIZE:
+		case WM_ENTERSIZEMOVE:
+		case WM_EXITSIZEMOVE:
+		case WM_WINDOWPOSCHANGED:
+		case WM_SYSCOMMAND:
+			return true;
+		default:
+			return false;
+		}
+	}
 }
 
 using namespace WndProc;
@@ -100,35 +128,35 @@ bool WndProc::IsExecutableAddress(void* address)
 		(mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
 }
 
-WNDPROC WndProc::GetWndProc(HWND hWnd)
+WNDPROC WndProc::GetWndProc(HWND hWnd, bool isUnicode)
 {
 #ifdef _WIN64
-	return reinterpret_cast<WNDPROC>(IsWindowUnicode(hWnd) ?
+	return reinterpret_cast<WNDPROC>(isUnicode ?
 		GetWindowLongPtrW(hWnd, GWLP_WNDPROC) :
 		GetWindowLongPtrA(hWnd, GWLP_WNDPROC));
 #else
-	return reinterpret_cast<WNDPROC>(IsWindowUnicode(hWnd) ?
+	return reinterpret_cast<WNDPROC>(isUnicode ?
 		GetWindowLongW(hWnd, GWL_WNDPROC) :
 		GetWindowLongA(hWnd, GWL_WNDPROC));
 #endif
 }
 
-LONG_PTR WndProc::SetWndProc(HWND hWnd, WNDPROC ProcAddress)
+LONG_PTR WndProc::SetWndProc(HWND hWnd, bool isUnicode, WNDPROC ProcAddress)
 {
 #ifdef _WIN64
-	return (IsWindowUnicode(hWnd) ?
+	return (isUnicode ?
 		SetWindowLongPtrW(hWnd, GWLP_WNDPROC, (LONG_PTR)ProcAddress) :
 		SetWindowLongPtrA(hWnd, GWLP_WNDPROC, (LONG_PTR)ProcAddress));
 #else
-	return (IsWindowUnicode(hWnd) ?
+	return (isUnicode ?
 		SetWindowLongW(hWnd, GWL_WNDPROC, (LONG)ProcAddress) :
 		SetWindowLongA(hWnd, GWL_WNDPROC, (LONG)ProcAddress));
 #endif
 }
 
-LRESULT WndProc::CallWndProc(WNDPROC lpPrevWndFunc, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+LRESULT WndProc::CallWndProc(bool isUnicode, WNDPROC lpPrevWndFunc, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 {
-	return (IsWindowUnicode(hWnd) ?
+	return (isUnicode ?
 		(lpPrevWndFunc ?
 			CallWindowProcW(lpPrevWndFunc, hWnd, Msg, wParam, lParam) :
 			DefWindowProcW(hWnd, Msg, wParam, lParam)) :
@@ -137,11 +165,16 @@ LRESULT WndProc::CallWndProc(WNDPROC lpPrevWndFunc, HWND hWnd, UINT Msg, WPARAM 
 			DefWindowProcA(hWnd, Msg, wParam, lParam)));
 }
 
-LRESULT WndProc::DefWndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+LRESULT WndProc::DefWndProc(bool isUnicode, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 {
-	return (IsWindowUnicode(hWnd) ?
+	return (isUnicode ?
 		DefWindowProcW(hWnd, Msg, wParam, lParam) :
 		DefWindowProcA(hWnd, Msg, wParam, lParam));
+}
+
+LRESULT WndProc::DefWndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+	return DefWndProc(IsWindowUnicode(hWnd) != FALSE, hWnd, Msg, wParam, lParam);
 }
 
 bool WndProc::ShouldHook(HWND hWnd)
@@ -183,55 +216,61 @@ std::shared_ptr<DATASTRUCT> WndProc::AddWndProc(HWND hWnd)
 	}
 
 	// Helps concurrency
-	ScopedAtomicLock LockState(State);
+	AcquireSRWLockExclusive(&ListLock);
 
 	// Check if window is already hooked
-	if (WndProcList.find(hWnd) != WndProcList.end())
+	auto it = WndProcList.find(hWnd);
+	if (it != WndProcList.end())
 	{
-		auto& pDataStruct = WndProcList[hWnd];
-		if (pDataStruct)
+		if (it->second.Data)
 		{
-			return pDataStruct;
+			auto existing = it->second.Data;
+			ReleaseSRWLockExclusive(&ListLock);
+			return existing;
 		}
-		WndProcList.erase(hWnd);
+		WndProcList.erase(it);
 	}
 
+	// Cache Unicode flag once per HWND lifetime
+	const bool isUnicode = (IsWindowUnicode(hWnd) != FALSE);
+
 	// Get WndProc from hWnd
-	WNDPROC CurrentAppWndProc = GetWndProc(hWnd);
+	WNDPROC CurrentAppWndProc = GetWndProc(hWnd, isUnicode);
 	if (!CurrentAppWndProc)
 	{
+		ReleaseSRWLockExclusive(&ListLock);
 		LOG_LIMIT(100, __FUNCTION__ << " Error: could not get WndProc: " << hWnd);
 		return nullptr;
 	}
 
 	// Create structure
-	auto& pDataStruct = WndProcList[hWnd];
-	pDataStruct = std::make_shared<DATASTRUCT>();
+	auto pDataStruct = std::make_shared<DATASTRUCT>();
 	pDataStruct->AppWndProc = CurrentAppWndProc;
+	WndProcList.emplace(hWnd, WNDPROC_ENTRY{ pDataStruct, isUnicode });
 
 	// Set new window pointer and store struct address
 	LOG_LIMIT(100, __FUNCTION__ << " Creating WndProc instance! " << hWnd);
-	SetWndProc(hWnd, Handler);
+	SetWndProc(hWnd, isUnicode, Handler);
+
+	ReleaseSRWLockExclusive(&ListLock);
 
 	// Return
 	return pDataStruct;
 }
 
-inline std::shared_ptr<DATASTRUCT> WndProc::GetWndProctStruct(HWND hWnd)
+inline bool WndProc::GetWndProcEntry(HWND hWnd, std::shared_ptr<DATASTRUCT>& outData, bool& outIsUnicode)
 {
-	// Helps concurrency
-	ScopedAtomicLock LockState(State);
-
-	if (WndProcList.find(hWnd) != WndProcList.end())
+	AcquireSRWLockShared(&ListLock);
+	auto it = WndProcList.find(hWnd);
+	if (it != WndProcList.end() && it->second.Data)
 	{
-		auto& pDataStruct = WndProcList[hWnd];
-		if (pDataStruct)
-		{
-			return pDataStruct;
-		}
-		WndProcList.erase(hWnd);
+		outData = it->second.Data;
+		outIsUnicode = it->second.IsUnicode;
+		ReleaseSRWLockShared(&ListLock);
+		return true;
 	}
-	return nullptr;
+	ReleaseSRWLockShared(&ListLock);
+	return false;
 }
 
 DWORD WndProc::MakeKey(DWORD Val1, DWORD Val2)
@@ -266,7 +305,7 @@ inline bool WndProc::IsForeground(HWND hWnd)
 	return false;
 }
 
-inline void WndProc::HandleWindowFocus(HWND hWnd, std::shared_ptr<DATASTRUCT> pDataStruct, bool IsActivating)
+inline void WndProc::HandleWindowFocus(HWND hWnd, DATASTRUCT* pDataStruct, bool IsActivating)
 {
 	// Handle keyboard layout
 	if (Config.ForceKeyboardLayout)
@@ -278,7 +317,7 @@ inline void WndProc::HandleWindowFocus(HWND hWnd, std::shared_ptr<DATASTRUCT> pD
 	HandleClipMouseCursor(hWnd, pDataStruct, IsActivating);
 }
 
-inline void WndProc::HandleClipMouseCursor(HWND hWnd, std::shared_ptr<DATASTRUCT> pDataStruct, bool IsActivating)
+inline void WndProc::HandleClipMouseCursor(HWND hWnd, DATASTRUCT* pDataStruct, bool IsActivating)
 {
 	if (Config.EnableCursorClip && pDataStruct->IsDirect3D9)
 	{
@@ -293,7 +332,7 @@ inline void WndProc::HandleClipMouseCursor(HWND hWnd, std::shared_ptr<DATASTRUCT
 	}
 }
 
-inline void WndProc::SetKeyboardLayoutFocus(std::shared_ptr<DATASTRUCT> pDataStruct, bool IsActivating)
+inline void WndProc::SetKeyboardLayoutFocus(DATASTRUCT* pDataStruct, bool IsActivating)
 {
 	if (pDataStruct->InSizeMove)
 	{
@@ -324,31 +363,46 @@ LRESULT CALLBACK WndProc::Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
 	}
 
 	// Get struct
-	auto pDataStruct = GetWndProctStruct(hWnd);
-	if (!pDataStruct)
+	std::shared_ptr<DATASTRUCT> pDataStruct;
+	bool isUnicode = false;
+	if (!GetWndProcEntry(hWnd, pDataStruct, isUnicode))
 	{
 		return DefWndProc(hWnd, Msg, wParam, lParam);
 	}
 
+	DATASTRUCT* const pData = pDataStruct.get();
+
 	// Get original WndProc
-	const WNDPROC pWndProc = pDataStruct->AppWndProc;
+	const WNDPROC pWndProc = pData->AppWndProc;
 	if (!pWndProc)
 	{
 		LOG_LIMIT(100, __FUNCTION__ << " Error: couldn't find pWndProc: " << hWnd);
-		return DefWndProc(hWnd, Msg, wParam, lParam);
+		return DefWndProc(isUnicode, hWnd, Msg, wParam, lParam);
 	}
 
-	// Window data
-	const bool IsWindowForeground = IsForeground(hWnd);
-	const BOOL IsWindowIconic = IsIconic(hWnd);
+	// Window data: query win32k state only when needed
+	bool IsWindowForeground = pData->IsForeground;
+	BOOL IsWindowIconic = pData->IsIconic;
+	bool WindowFocusChange = false;
+	const bool needStateQuery =
+		MessageNeedsStateQuery(Msg) ||
+		pData->IsDirectDraw ||
+		Config.ForceKeyboardLayout ||
+		Config.EnableCursorClip ||
+		Config.HideWindowFocusChanges;
+	if (needStateQuery)
+	{
+		IsWindowForeground = IsForeground(hWnd);
+		IsWindowIconic = IsIconic(hWnd);
 
-	// Store updated data
-	bool WindowFocusChange = IsWindowForeground && (pDataStruct->IsForeground != IsWindowForeground);
-	pDataStruct->IsForeground = IsWindowForeground;
-	pDataStruct->IsIconic = IsWindowIconic;
+		// Store updated data
+		WindowFocusChange = IsWindowForeground && (pData->IsForeground != IsWindowForeground);
+		pData->IsForeground = IsWindowForeground;
+		pData->IsIconic = IsWindowIconic;
+	}
 
-	// Handle focus change on function exit
-	ScopedWindowFocusChange HandleFocusChange(hWnd, pDataStruct, IsWindowForeground, WindowFocusChange);
+	// Handle focus change on function exit (raw ptr kept alive by local pDataStruct)
+	ScopedWindowFocusChange HandleFocusChange(hWnd, pData, IsWindowForeground, WindowFocusChange);
 
 	// Handle other window messages
 	switch (Msg)
@@ -413,13 +467,13 @@ LRESULT CALLBACK WndProc::Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
 		if (wParam == FALSE)
 		{
 			WindowFocusChange = false;
-			HandleWindowFocus(hWnd, pDataStruct, false);
+			HandleWindowFocus(hWnd, pData, false);
 		}
 
 		// Some games don't properly handle app activate in exclusive mode
-		if (pDataStruct->IsDirectDraw)
+		if (pData->IsDirectDraw)
 		{
-			static WPARAM IsActiveApp = pDataStruct->IsExclusiveMode && pDataStruct->DirectXVersion > 4 ? TRUE : 0xFFFF;
+			static WPARAM IsActiveApp = pData->IsExclusiveMode && pData->DirectXVersion > 4 ? TRUE : 0xFFFF;
 
 			const bool IsDuplicateMessage = (IsActiveApp == wParam);
 
@@ -434,32 +488,32 @@ LRESULT CALLBACK WndProc::Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
 		// Filter messages for loss of focus or minimize
 		if (Config.HideWindowFocusChanges && wParam == FALSE)
 		{
-			return DefWndProc(hWnd, Msg, wParam, lParam);
+			return DefWndProc(isUnicode, hWnd, Msg, wParam, lParam);
 		}
 		break;
 
 	case WM_ACTIVATE:
 		// Filter duplicate messages when using DirectDraw
-		if (pDataStruct->IsDirectDraw)
+		if (pData->IsDirectDraw)
 		{
-			const bool IsDuplicateMessage = (pDataStruct->WindowActive.data == wParam);
-			const bool IsIconicMatches = (pDataStruct->WindowActive.iconic == IsWindowIconic);
+			const bool IsDuplicateMessage = (pData->WindowActive.data == wParam);
+			const bool IsIconicMatches = (pData->WindowActive.iconic == IsWindowIconic);
 
 			if (IsDuplicateMessage && IsIconicMatches)
 			{
 				LOG_LIMIT(3, __FUNCTION__ << " Warning: filtering duplicate WM_ACTIVATE: " << LOWORD(wParam) << " IsIconic: " << IsWindowIconic);
-				return DefWndProc(hWnd, Msg, wParam, lParam);
+				return DefWndProc(isUnicode, hWnd, Msg, wParam, lParam);
 			}
-			pDataStruct->WindowActive.data = wParam;
-			pDataStruct->WindowActive.iconic = IsWindowIconic;
+			pData->WindowActive.data = wParam;
+			pData->WindowActive.iconic = IsWindowIconic;
 		}
 
 		// Special handling for iconic state to prevent issues with some games
-		if (pDataStruct->IsDirectDraw && IsWindowIconic)
+		if (pData->IsDirectDraw && IsWindowIconic)
 		{
 			const UINT activateState = LOWORD(wParam);
 			const bool isActivating = (activateState == WA_ACTIVE || activateState == WA_CLICKACTIVE);
-			const bool filterMessage = (pDataStruct->DirectXVersion <= 4);
+			const bool filterMessage = (pData->DirectXVersion <= 4);
 
 			if (isActivating)
 			{
@@ -471,11 +525,11 @@ LRESULT CALLBACK WndProc::Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
 			if (filterMessage)
 			{
 				LOG_LIMIT(3, __FUNCTION__ << " Warning: filtering WM_ACTIVATE when iconic. Active: " << activateState);
-				hr = DefWndProc(hWnd, Msg, wParam, lParam);
+				hr = DefWndProc(isUnicode, hWnd, Msg, wParam, lParam);
 			}
 			else
 			{
-				hr = CallWndProc(pWndProc, hWnd, Msg, wParam, lParam);;
+				hr = CallWndProc(isUnicode, pWndProc, hWnd, Msg, wParam, lParam);;
 			}
 
 			if (isActivating)
@@ -489,7 +543,7 @@ LRESULT CALLBACK WndProc::Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
 		// Filter messages for loss of focus or minimize
 		if (Config.HideWindowFocusChanges && LOWORD(wParam) == WA_INACTIVE)
 		{
-			return DefWndProc(hWnd, Msg, wParam, lParam);
+			return DefWndProc(isUnicode, hWnd, Msg, wParam, lParam);
 		}
 		break;
 
@@ -497,15 +551,15 @@ LRESULT CALLBACK WndProc::Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
 		// Filter messages for loss of focus or minimize
 		if (Config.HideWindowFocusChanges && wParam == FALSE)
 		{
-			return DefWndProc(hWnd, Msg, wParam, lParam);
+			return DefWndProc(isUnicode, hWnd, Msg, wParam, lParam);
 		}
 
 		// Filter some messages while forcing windowed mode
-		if (pDataStruct->IsDirectDraw && (Config.EnableWindowMode && pDataStruct->IsExclusiveMode))
+		if (pData->IsDirectDraw && (Config.EnableWindowMode && pData->IsExclusiveMode))
 		{
 			LOG_LIMIT(3, __FUNCTION__ << " Warning: filtering WM_NCACTIVATE when forcing windowed mode. " <<
 				hWnd << " " << Logging::hex(Msg) << " " << wParam << " " << lParam << " IsIconic: " << IsWindowIconic);
-			return DefWndProc(hWnd, Msg, wParam, lParam);
+			return DefWndProc(isUnicode, hWnd, Msg, wParam, lParam);
 		}
 		break;
 
@@ -513,7 +567,7 @@ LRESULT CALLBACK WndProc::Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
 		// Filter messages for loss of focus or minimize
 		if (Config.HideWindowFocusChanges && wParam == FALSE)
 		{
-			return DefWndProc(hWnd, Msg, wParam, lParam);
+			return DefWndProc(isUnicode, hWnd, Msg, wParam, lParam);
 		}
 		break;
 
@@ -521,20 +575,20 @@ LRESULT CALLBACK WndProc::Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
 		// Filter messages for loss of focus or minimize
 		if (Config.HideWindowFocusChanges && wParam == FALSE)
 		{
-			return DefWndProc(hWnd, Msg, wParam, lParam);
+			return DefWndProc(isUnicode, hWnd, Msg, wParam, lParam);
 		}
 		break;
 
 	case WM_MOVE:
 		// Hide minimized window location from game
-		if (pDataStruct->IsDirectDraw)
+		if (pData->IsDirectDraw)
 		{
 			const int x = (int)(short)LOWORD(lParam);
 			const int y = (int)(short)HIWORD(lParam);
 
 			if (x == -32000 && y == -32000)
 			{
-				return DefWndProc(hWnd, Msg, wParam, lParam);
+				return DefWndProc(isUnicode, hWnd, Msg, wParam, lParam);
 			}
 		}
 		break;
@@ -544,28 +598,28 @@ LRESULT CALLBACK WndProc::Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
 		if (wParam == SIZE_MINIMIZED)
 		{
 			WindowFocusChange = false;
-			HandleWindowFocus(hWnd, pDataStruct, false);
+			HandleWindowFocus(hWnd, pData, false);
 		}
 
 		// Filter messages for loss of focus or minimize
 		if (Config.HideWindowFocusChanges && wParam == SIZE_MINIMIZED)
 		{
-			return DefWndProc(hWnd, Msg, wParam, lParam);
+			return DefWndProc(isUnicode, hWnd, Msg, wParam, lParam);
 		}
 		// Filter size change when creating device
 		// Some games (e.g. Police Quest SWAT 2, Splintercell Chaos Theory) don't handle size messages well
-		if (pDataStruct->IsCreatingDevice)
+		if (pData->IsCreatingDevice)
 		{
 			LOG_LIMIT(3, __FUNCTION__ << " Warning: filtering some messages when creating device. " <<
 				hWnd << " " << Logging::hex(Msg) << " " << wParam << " " << lParam << " IsIconic: " << IsWindowIconic);
-			return DefWndProc(hWnd, Msg, wParam, lParam);
+			return DefWndProc(isUnicode, hWnd, Msg, wParam, lParam);
 		}
 		break;
 
 	case WM_ENTERSIZEMOVE:
 	case WM_EXITSIZEMOVE:
 		// Handle window focus change
-		pDataStruct->InSizeMove = (Msg == WM_ENTERSIZEMOVE);
+		pData->InSizeMove = (Msg == WM_ENTERSIZEMOVE);
 		if (IsWindowForeground)
 		{
 			WindowFocusChange = true;
@@ -577,11 +631,11 @@ LRESULT CALLBACK WndProc::Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
 	case WM_SIZING:
 	case WM_MOVING:
 		// Filter some messages when creating device
-		if (pDataStruct->IsCreatingDevice)
+		if (pData->IsCreatingDevice)
 		{
 			LOG_LIMIT(3, __FUNCTION__ << " Warning: filtering some messages when creating device. " <<
 				hWnd << " " << Logging::hex(Msg) << " " << wParam << " " << lParam << " IsIconic: " << IsWindowIconic);
-			return DefWndProc(hWnd, Msg, wParam, lParam);
+			return DefWndProc(isUnicode, hWnd, Msg, wParam, lParam);
 		}
 		break;
 
@@ -594,7 +648,7 @@ LRESULT CALLBACK WndProc::Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
 			if ((wParam & 0xFFF0) == SC_MINIMIZE || (WinPos->flags & SWP_HIDEWINDOW))
 			{
 				WindowFocusChange = false;
-				HandleWindowFocus(hWnd, pDataStruct, false);
+				HandleWindowFocus(hWnd, pData, false);
 			}
 
 			// Handle window focus change if window is not minimizing or hiding
@@ -620,7 +674,7 @@ LRESULT CALLBACK WndProc::Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
 			if (!(WinPos->flags & SWP_NOSIZE))
 			{
 				// Handle exclusive mode cases where the window is resized to be different than the display size (e.g. Call to Power 2)
-				if (pDataStruct->IsDirectDraw && pDataStruct->IsExclusiveMode)
+				if (pData->IsDirectDraw && pData->IsExclusiveMode)
 				{
 #ifndef D3D9_ONLY
 					m_IDirectDrawX::CheckFixWindowPos(hWnd, WinPos);
@@ -643,32 +697,32 @@ LRESULT CALLBACK WndProc::Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
 			// Filter messages for loss of focus or minimize
 			if (Config.HideWindowFocusChanges && (WinPos->flags & SWP_HIDEWINDOW))
 			{
-				return DefWndProc(hWnd, Msg, wParam, lParam);
+				return DefWndProc(isUnicode, hWnd, Msg, wParam, lParam);
 			}
 
 			// Hide minimized window location from game
-			if (pDataStruct->IsDirectDraw && WinPos->x == -32000 && WinPos->y == -32000)
+			if (pData->IsDirectDraw && WinPos->x == -32000 && WinPos->y == -32000)
 			{
-				return DefWndProc(hWnd, Msg, wParam, lParam);
+				return DefWndProc(isUnicode, hWnd, Msg, wParam, lParam);
 			}
 		}
 		break;
 
 	case WM_PAINT:
 		// Some games hang when attempting to paint while iconic
-		if (pDataStruct->IsDirectDraw && IsWindowIconic)
+		if (pData->IsDirectDraw && IsWindowIconic)
 		{
-			return DefWndProc(hWnd, Msg, wParam, lParam);
+			return DefWndProc(isUnicode, hWnd, Msg, wParam, lParam);
 		}
 		break;
 
 	case WM_SYNCPAINT:
 		// Send WM_SYNCPAINT to DefWindowProc
-		return DefWndProc(hWnd, Msg, wParam, lParam);
+		return DefWndProc(isUnicode, hWnd, Msg, wParam, lParam);
 
 	case WM_ERASEBKGND:
 		// Filter background clear when creating device or in exclusive mode
-		if (pDataStruct->IsCreatingDevice || pDataStruct->IsExclusiveMode)
+		if (pData->IsCreatingDevice || pData->IsExclusiveMode)
 		{
 			return TRUE;
 		}
@@ -676,7 +730,7 @@ LRESULT CALLBACK WndProc::Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
 
 	case WM_DISPLAYCHANGE:
 		// Handle cases where monitor gets disconnected during resolution change
-		if (pDataStruct->IsDirectDraw)
+		if (pData->IsDirectDraw)
 		{
 			SwitchingResolution = true;
 		}
@@ -687,19 +741,19 @@ LRESULT CALLBACK WndProc::Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
 		if ((wParam & 0xFFF0) == SC_MINIMIZE)
 		{
 			WindowFocusChange = false;
-			HandleWindowFocus(hWnd, pDataStruct, false);
+			HandleWindowFocus(hWnd, pData, false);
 		}
 
 		// Filter messages for loss of focus or minimize
 		if (Config.HideWindowFocusChanges && (wParam & 0xFFF0) == SC_MINIMIZE)
 		{
-			return DefWndProc(hWnd, Msg, wParam, lParam);
+			return DefWndProc(isUnicode, hWnd, Msg, wParam, lParam);
 		}
 		break;
 
 	case WM_NCDESTROY:
 		// Release d3d9 interface
-		if (pDataStruct->IsDirectDraw)
+		if (pData->IsDirectDraw)
 		{
 #ifndef D3D9_ONLY
 			m_IDirectDrawX::TriggerDeviceRelease(hWnd);
@@ -707,13 +761,15 @@ LRESULT CALLBACK WndProc::Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
 		}
 
 		// Final WndProc call
-		LRESULT lr = CallWndProc(pWndProc, hWnd, Msg, wParam, lParam);
+		LRESULT lr = CallWndProc(isUnicode, pWndProc, hWnd, Msg, wParam, lParam);
 
 		// Helps concurrency
-		ScopedAtomicLock LockState(State);
+		AcquireSRWLockExclusive(&ListLock);
 
 		// Remove instance
 		WndProcList.erase(hWnd);
+
+		ReleaseSRWLockExclusive(&ListLock);
 
 		return lr;
 	}
@@ -726,5 +782,5 @@ LRESULT CALLBACK WndProc::Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
 	}
 #endif
 
-	return CallWndProc(pWndProc, hWnd, Msg, wParam, lParam);
+	return CallWndProc(isUnicode, pWndProc, hWnd, Msg, wParam, lParam);
 }

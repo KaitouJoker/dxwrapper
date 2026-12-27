@@ -124,7 +124,7 @@ D3DRESOURCETYPE m_IDirect3DCubeTexture9::GetType(THIS)
 {
 	Logging::LogDebug() << __FUNCTION__ << " (" << this << ")";
 
-	return ProxyInterface->GetType();
+	return D3DRTYPE_CUBETEXTURE;
 }
 
 DWORD m_IDirect3DCubeTexture9::SetLOD(THIS_ DWORD LODNew)

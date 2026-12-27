@@ -68,6 +68,12 @@ namespace Utils
 		return std::string(path);
 	}
 
+	static inline const std::string& GetDriverStorePrefix()
+	{
+		static const std::string s_prefix = GetSystemPath() + "\\DriverStore";
+		return s_prefix;
+	}
+
 	static inline bool isPrefix(LPCSTR prefixPath, LPCSTR fullPath)
 	{
 		// Check if fullPath starts with prefixPath
@@ -204,7 +210,7 @@ bool Utils::ShouldSetAffinity(DWORD threadId, HANDLE hThread)
 		_stricmp("dinput.dll", Name) == 0 ||
 		_stricmp("dinput8.dll", Name) == 0 ||
 		_stricmp("dsound.dll", Name) == 0 ||
-		isPrefix((GetSystemPath() + "\\DriverStore").c_str(), ModulePath))
+		isPrefix(GetDriverStorePrefix().c_str(), ModulePath))
 	{
 		Logging::LogDebug() << __FUNCTION__ << " SKIPPING -> ThreadID=" << threadId << ", StartAddr=" << startAddress << ", Module=" << Name;
 		return false;

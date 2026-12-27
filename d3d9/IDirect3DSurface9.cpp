@@ -159,7 +159,7 @@ D3DRESOURCETYPE m_IDirect3DSurface9::GetType(THIS)
 {
 	Logging::LogDebug() << __FUNCTION__ << " (" << this << ")";
 
-	return ProxyInterface->GetType();
+	return D3DRTYPE_SURFACE;
 }
 
 HRESULT m_IDirect3DSurface9::GetContainer(THIS_ REFIID riid, void** ppContainer)

@@ -80,16 +80,12 @@ HRESULT m_IDirect3DSwapChain9Ex::Present(THIS_ CONST RECT* pSourceRect, CONST RE
 
 	Utils::PacingTelemetryBegin();
 
-	if (Config.FlipEx)
+	if (m_isFlipExActive)
 	{
-		D3DPRESENT_PARAMETERS pp = {};
-		if (SUCCEEDED(ProxyInterface->GetPresentParameters(&pp)) && pp.SwapEffect == D3DSWAPEFFECT_FLIPEX)
-		{
-			pSourceRect = nullptr;
-			pDestRect = nullptr;
-			hDestWindowOverride = nullptr;
-			pDirtyRegion = nullptr;
-		}
+		pSourceRect = nullptr;
+		pDestRect = nullptr;
+		hDestWindowOverride = nullptr;
+		pDirtyRegion = nullptr;
 	}
 
 	if (m_pDeviceEx)

@@ -609,13 +609,10 @@ void WINAPI Utils::kernel_Sleep(DWORD dwMilliseconds)
 {
 	if (Config.DisableDynamicSleep)
 	{
-		// Sleep(0) is a thread yield: yield quantum to other ready threads of equal priority
+		// Sleep(0) is a thread yield: yield quantum to other ready threads of equal/higher priority (avoid SwitchToThread priority inversion)
 		if (dwMilliseconds == 0)
 		{
-			if (!SwitchToThread())
-			{
-				YieldProcessor();
-			}
+			RealSleep(0);
 			return;
 		}
 
@@ -637,10 +634,7 @@ DWORD WINAPI Utils::kernel_SleepEx(DWORD dwMilliseconds, BOOL bAlertable)
 	{
 		if (dwMilliseconds == 0)
 		{
-			if (!SwitchToThread())
-			{
-				YieldProcessor();
-			}
+			RealSleep(0);
 			return 0;
 		}
 		if (dwMilliseconds <= 2)
@@ -658,6 +652,17 @@ DWORD WINAPI Utils::kernel_SleepEx(DWORD dwMilliseconds, BOOL bAlertable)
 	return 0;
 }
 
+static DWORD CountSetBits(DWORD_PTR mask)
+{
+	DWORD count = 0;
+	while (mask)
+	{
+		mask &= (mask - 1);
+		++count;
+	}
+	return count;
+}
+
 DWORD_PTR Utils::GetPerformanceCoreAffinityMask()
 {
 	static DWORD_PTR s_pCoreMask = 0;
@@ -665,6 +670,7 @@ DWORD_PTR Utils::GetPerformanceCoreAffinityMask()
 	if (s_Checked) return s_pCoreMask;
 	s_Checked = true;
 
+	DWORD_PTR core0Mask = 0;
 	DWORD length = 0;
 	if (!GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &length) &&
 		GetLastError() == ERROR_INSUFFICIENT_BUFFER)
@@ -675,8 +681,8 @@ DWORD_PTR Utils::GetPerformanceCoreAffinityMask()
 
 		if (GetLogicalProcessorInformationEx(RelationProcessorCore, info, &length))
 		{
+			BYTE minEfficiency = 0xFF;
 			BYTE maxEfficiency = 0;
-			bool hasHybrid = false;
 
 			uint8_t* ptr = buffer.data();
 			while (ptr < buffer.data() + length)
@@ -684,17 +690,26 @@ DWORD_PTR Utils::GetPerformanceCoreAffinityMask()
 				auto cur = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(ptr);
 				if (cur->Relationship == RelationProcessorCore)
 				{
+					if (core0Mask == 0 && cur->Processor.GroupCount > 0 &&
+						cur->Processor.GroupMask[0].Group == 0 &&
+						(cur->Processor.GroupMask[0].Mask & 1) != 0)
+					{
+						core0Mask = static_cast<DWORD_PTR>(cur->Processor.GroupMask[0].Mask);
+					}
+					if (cur->Processor.EfficiencyClass < minEfficiency)
+					{
+						minEfficiency = cur->Processor.EfficiencyClass;
+					}
 					if (cur->Processor.EfficiencyClass > maxEfficiency)
 					{
 						maxEfficiency = cur->Processor.EfficiencyClass;
-						hasHybrid = true;
 					}
 				}
 				ptr += cur->Size;
 			}
 
 			// Hybrid CPU detected (e.g. Intel Alder/Raptor Lake with P-cores and E-cores)
-			if (hasHybrid && maxEfficiency > 0)
+			if (minEfficiency < maxEfficiency)
 			{
 				DWORD_PTR mask = 0;
 				ptr = buffer.data();
@@ -705,16 +720,127 @@ DWORD_PTR Utils::GetPerformanceCoreAffinityMask()
 					{
 						for (WORD g = 0; g < cur->Processor.GroupCount; ++g)
 						{
-							mask |= static_cast<DWORD_PTR>(cur->Processor.GroupMask[g].Mask);
+							if (cur->Processor.GroupMask[g].Group == 0)
+							{
+								mask |= static_cast<DWORD_PTR>(cur->Processor.GroupMask[g].Mask);
+							}
 						}
 					}
 					ptr += cur->Size;
 				}
+				// Exclude Core 0 (DPC/ISR cluster) when at least 4 P-core LPs exist
+				if (CountSetBits(mask) >= 4 && (mask & ~core0Mask) != 0)
+				{
+					mask &= ~core0Mask;
+				}
 				s_pCoreMask = mask;
+				return s_pCoreMask;
+			}
+		}
+	}
+
+	// Non-hybrid CPU: check for AMD multi-CCD / X3D L3 cache domains in Group 0
+	length = 0;
+	if (!GetLogicalProcessorInformationEx(RelationCache, nullptr, &length) &&
+		GetLastError() == ERROR_INSUFFICIENT_BUFFER)
+	{
+		std::vector<uint8_t> buffer(length);
+		PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX info =
+			reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buffer.data());
+
+		if (GetLogicalProcessorInformationEx(RelationCache, info, &length))
+		{
+			DWORD l3Count = 0;
+			DWORD maxL3Size = 0;
+			DWORD_PTR bestL3Mask = 0;
+
+			uint8_t* ptr = buffer.data();
+			while (ptr < buffer.data() + length)
+			{
+				auto cur = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(ptr);
+				if (cur->Relationship == RelationCache &&
+					cur->Cache.Level == 3 &&
+					cur->Cache.GroupMask.Group == 0 &&
+					cur->Cache.GroupMask.Mask != 0)
+				{
+					++l3Count;
+					if (cur->Cache.CacheSize > maxL3Size)
+					{
+						maxL3Size = cur->Cache.CacheSize;
+						bestL3Mask = static_cast<DWORD_PTR>(cur->Cache.GroupMask.Mask);
+					}
+				}
+				ptr += cur->Size;
+			}
+
+			if (l3Count >= 2 && bestL3Mask != 0)
+			{
+				if (CountSetBits(bestL3Mask) >= 4 && (bestL3Mask & ~core0Mask) != 0)
+				{
+					bestL3Mask &= ~core0Mask;
+				}
+				s_pCoreMask = bestL3Mask;
 			}
 		}
 	}
 	return s_pCoreMask;
+}
+
+static bool ApplySoftCpuSetMask(HANDLE hThread, DWORD_PTR mask)
+{
+	struct DXW_CPU_SET_INFORMATION {
+		DWORD Size;
+		int Type; // CpuSetInformation == 0
+		DWORD Id;
+		WORD Group;
+		BYTE LogicalProcessorIndex;
+		BYTE CoreIndex;
+		BYTE LastLevelCacheIndex;
+		BYTE NumaNodeIndex;
+		BYTE EfficiencyClass;
+		BYTE AllFlags;
+		DWORD SchedulingClass;
+		DWORD64 AllocationTag;
+	};
+
+	typedef BOOL(WINAPI* pfnGetSystemCpuSetInformation)(DXW_CPU_SET_INFORMATION*, ULONG, PULONG, HANDLE, ULONG);
+	typedef BOOL(WINAPI* pfnSetThreadSelectedCpuSets)(HANDLE, const ULONG*, ULONG);
+
+	HMODULE hKernel32 = GetModuleHandleA("kernel32.dll");
+	if (!hKernel32) return false;
+
+	auto pGetCpuSets = reinterpret_cast<pfnGetSystemCpuSetInformation>(GetProcAddress(hKernel32, "GetSystemCpuSetInformation"));
+	auto pSetThreadCpuSets = reinterpret_cast<pfnSetThreadSelectedCpuSets>(GetProcAddress(hKernel32, "SetThreadSelectedCpuSets"));
+	if (!pGetCpuSets || !pSetThreadCpuSets) return false;
+
+	ULONG requiredLen = 0;
+	pGetCpuSets(nullptr, 0, &requiredLen, GetCurrentProcess(), 0);
+	if (requiredLen == 0) return false;
+
+	std::vector<uint8_t> buf(requiredLen);
+	if (!pGetCpuSets(reinterpret_cast<DXW_CPU_SET_INFORMATION*>(buf.data()), requiredLen, &requiredLen, GetCurrentProcess(), 0))
+	{
+		return false;
+	}
+
+	std::vector<ULONG> cpuSetIds;
+	uint8_t* ptr = buf.data();
+	while (ptr + sizeof(DWORD) * 2 <= buf.data() + requiredLen)
+	{
+		auto info = reinterpret_cast<const DXW_CPU_SET_INFORMATION*>(ptr);
+		if (info->Size < sizeof(DXW_CPU_SET_INFORMATION) || ptr + info->Size > buf.data() + requiredLen) break;
+		if (info->Type == 0 && info->Group == 0 && info->LogicalProcessorIndex < 64)
+		{
+			if ((mask & (static_cast<DWORD_PTR>(1) << info->LogicalProcessorIndex)) != 0)
+			{
+				cpuSetIds.push_back(info->Id);
+			}
+		}
+		ptr += info->Size;
+	}
+
+	if (cpuSetIds.empty()) return false;
+	return pSetThreadCpuSets(hThread, cpuSetIds.data(), static_cast<ULONG>(cpuSetIds.size())) != FALSE;
 }
 
 void Utils::OptimizeRenderThread()
@@ -731,6 +857,8 @@ void Utils::OptimizeRenderThread()
 		SetThreadPriority(hThread, THREAD_PRIORITY_ABOVE_NORMAL);
 	}
 
+	const DWORD_PTR pCoreMask = (Config.RenderThreadAffinity == 0) ? GetPerformanceCoreAffinityMask() : 0;
+
 	if (Config.RenderThreadIdealCore != 0)
 	{
 		DWORD cpuCount = GetActiveProcessorCount(0);
@@ -738,6 +866,15 @@ void Utils::OptimizeRenderThread()
 		if (Config.RenderThreadIdealCore > 1)
 		{
 			idealProc = static_cast<BYTE>(Config.RenderThreadIdealCore);
+		}
+		else if (pCoreMask != 0)
+		{
+			// Pick first LP inside selected P-core / L3 CCD mask (Core 0 already excluded when >= 4 LPs)
+			unsigned long idx = 0;
+			if (_BitScanForward64(&idx, static_cast<unsigned __int64>(pCoreMask)))
+			{
+				idealProc = static_cast<BYTE>(idx);
+			}
 		}
 		if (cpuCount > 0 && idealProc >= cpuCount)
 		{
@@ -769,20 +906,25 @@ void Utils::OptimizeRenderThread()
 		SetThreadAffinityMask(hThread, Config.RenderThreadAffinity);
 		Logging::Log() << __FUNCTION__ << " Set render thread affinity mask: 0x" << std::hex << Config.RenderThreadAffinity;
 	}
-	else
+	else if (pCoreMask != 0)
 	{
-		DWORD_PTR pCoreMask = GetPerformanceCoreAffinityMask();
-		if (pCoreMask != 0)
+		if (ApplySoftCpuSetMask(hThread, pCoreMask))
+		{
+			Logging::Log() << __FUNCTION__ << " Applied soft CPU set mask for render thread: 0x" << std::hex << pCoreMask;
+		}
+		else
 		{
 			SetThreadAffinityMask(hThread, pCoreMask);
-			Logging::Log() << __FUNCTION__ << " Intel Hybrid detected: pinned render thread to P-cores mask: 0x" << std::hex << pCoreMask;
+			Logging::Log() << __FUNCTION__ << " Pinned render thread to P-core/CCD mask: 0x" << std::hex << pCoreMask;
 		}
 	}
 }
 
 namespace PacingTelemetryInternal
 {
-	struct SpikeRecord {
+#pragma warning(push)
+#pragma warning(disable: 4324)
+	struct alignas(64) SpikeRecord {
 		double timestampSec;
 		double intervalMs;
 		double inPresentMs;
@@ -790,11 +932,12 @@ namespace PacingTelemetryInternal
 		double onCpuRatio;
 		const char* reason;
 	};
+#pragma warning(pop)
 
 	static const size_t RING_SIZE = 256;
 	static SpikeRecord s_Spikes[RING_SIZE];
-	static std::atomic<size_t> s_SpikeWriteIdx{ 0 };
-	static size_t s_SpikeReadIdx = 0;
+	alignas(64) static std::atomic<size_t> s_SpikeWriteIdx{ 0 };
+	alignas(64) static std::atomic<size_t> s_SpikeReadIdx{ 0 };
 	static HANDLE s_WorkerThread = nullptr;
 	static HANDLE s_WakeEvent = nullptr;
 	static std::atomic<bool> s_Running{ false };
@@ -851,19 +994,21 @@ namespace PacingTelemetryInternal
 			}
 			if (!s_Running) break;
 			size_t writeIdx = s_SpikeWriteIdx.load(std::memory_order_acquire);
-			if (s_SpikeReadIdx != writeIdx)
+			size_t readIdx = s_SpikeReadIdx.load(std::memory_order_relaxed);
+			if (readIdx != writeIdx)
 			{
 				if (fopen_s(&f, logPath, "a") == 0 && f)
 				{
-					while (s_SpikeReadIdx != writeIdx)
+					while (readIdx != writeIdx)
 					{
-						const auto& spike = s_Spikes[s_SpikeReadIdx % RING_SIZE];
+						const auto& spike = s_Spikes[readIdx % RING_SIZE];
 						fprintf(f, "[%.3fs] Interval=%.2fms, inPresent=%.2fms, outside=%.2fms, onCpuRatio=%.2f, Reason=%s\n",
 							spike.timestampSec, spike.intervalMs, spike.inPresentMs, spike.outsideMs, spike.onCpuRatio, spike.reason);
-						s_SpikeReadIdx++;
+						++readIdx;
 					}
 					fclose(f);
 				}
+				s_SpikeReadIdx.store(readIdx, std::memory_order_release);
 			}
 		}
 		return 0;
@@ -919,14 +1064,22 @@ void Utils::PacingTelemetryBegin()
 			}
 
 			size_t idx = PacingTelemetryInternal::s_SpikeWriteIdx.load(std::memory_order_relaxed);
-			auto& rec = PacingTelemetryInternal::s_Spikes[idx % PacingTelemetryInternal::RING_SIZE];
-			rec.timestampSec = PacingTelemetryInternal::s_PresentBegin.QuadPart / freq;
-			rec.intervalMs = intervalMs;
-			rec.inPresentMs = intervalMs - outsideMs;
-			rec.outsideMs = outsideMs;
-			rec.onCpuRatio = onCpuRatio;
-			rec.reason = reason;
-			PacingTelemetryInternal::s_SpikeWriteIdx.store(idx + 1, std::memory_order_release);
+			size_t readIdx = PacingTelemetryInternal::s_SpikeReadIdx.load(std::memory_order_acquire);
+			if (idx - readIdx < PacingTelemetryInternal::RING_SIZE)
+			{
+				auto& rec = PacingTelemetryInternal::s_Spikes[idx % PacingTelemetryInternal::RING_SIZE];
+				rec.timestampSec = PacingTelemetryInternal::s_PresentBegin.QuadPart / freq;
+				rec.intervalMs = intervalMs;
+				rec.inPresentMs = intervalMs - outsideMs;
+				rec.outsideMs = outsideMs;
+				rec.onCpuRatio = onCpuRatio;
+				rec.reason = reason;
+				PacingTelemetryInternal::s_SpikeWriteIdx.store(idx + 1, std::memory_order_release);
+				if ((idx + 1 - readIdx) >= (PacingTelemetryInternal::RING_SIZE / 2) && PacingTelemetryInternal::s_WakeEvent)
+				{
+					SetEvent(PacingTelemetryInternal::s_WakeEvent);
+				}
+			}
 		}
 	}
 	PacingTelemetryInternal::s_LastPresentBegin = PacingTelemetryInternal::s_PresentBegin;

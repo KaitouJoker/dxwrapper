@@ -5,8 +5,13 @@
 
 class AddressLookupTableD3d9Object
 {
+private:
+	IUnknown* m_lookupIdentity = nullptr;
+
 public:
 	virtual ~AddressLookupTableD3d9Object() {}
+	IUnknown* GetLookupIdentity() const { return m_lookupIdentity; }
+	void SetLookupIdentity(IUnknown* identity) { m_lookupIdentity = identity; }
 };
 
 class AddressLookupTableD3d9
@@ -15,6 +20,8 @@ private:
 	static constexpr size_t MaxCacheIndex = 15;
 
 	bool ConstructorFlag = false;
+	IUnknown* m_pendingProxy = nullptr;
+	IUnknown* m_pendingIdentity = nullptr;
 	std::unordered_map<void*, class AddressLookupTableD3d9Object*> g_map[MaxCacheIndex];
 
 	template <typename T>
@@ -67,11 +74,11 @@ private:
 	}
 
 	template <typename T>
-	inline T* FindInterface(IUnknown* Proxy)
+	inline T* FindInterface(IUnknown* Proxy, IUnknown* identity)
 	{
 		constexpr size_t CacheIndex = AddressCacheIndex<T>::CacheIndex;
 
-		auto it = g_map[CacheIndex].find(GetIndentityInterface<T>(Proxy));
+		auto it = g_map[CacheIndex].find(identity);
 		if (it != g_map[CacheIndex].end())
 		{
 			T* addr = static_cast<T*>(it->second);
@@ -81,6 +88,12 @@ private:
 		}
 
 		return nullptr;
+	}
+
+	template <typename T>
+	inline T* FindInterface(IUnknown* Proxy)
+	{
+		return FindInterface<T>(Proxy, GetIndentityInterface<T>(Proxy));
 	}
 
 public:
@@ -99,20 +112,36 @@ public:
 			return nullptr;
 		}
 
-		T* addr = FindInterface<T>(Proxy);
+		IUnknown* identity = GetIndentityInterface<T>(Proxy);
+		T* addr = FindInterface<T>(Proxy, identity);
 		if (addr)
 		{
 			addr->InitInterface(Device, riid, Data);
 			return addr;
 		}
 
+		struct PendingIdentityGuard
+		{
+			IUnknown*& proxySlot;
+			IUnknown*& idSlot;
+			~PendingIdentityGuard()
+			{
+				proxySlot = nullptr;
+				idSlot = nullptr;
+			}
+		} guard{ m_pendingProxy, m_pendingIdentity };
+
 		IUnknown* object = nullptr;
 		if (SUCCEEDED(Proxy->QueryInterface(riid, (void**)&object)) && object)
 		{
 			Proxy->Release();
+			m_pendingProxy = object;
+			m_pendingIdentity = identity;
 			return CreateInterface((T*)object, Device, riid, Data);
 		}
 
+		m_pendingProxy = Proxy;
+		m_pendingIdentity = identity;
 		return CreateInterface((T*)Proxy, Device, riid, Data);
 	}
 
@@ -160,9 +189,14 @@ public:
 
 		constexpr UINT CacheIndex = AddressCacheIndex<T>::CacheIndex;
 
-		IUnknown* identity = GetIndentityInterface<T>(Proxy);
+		IUnknown* identity = (m_pendingProxy == Proxy && m_pendingIdentity)
+			? m_pendingIdentity
+			: GetIndentityInterface<T>(Proxy);
+		m_pendingProxy = nullptr;
+		m_pendingIdentity = nullptr;
 
-		// Now save the new entry in the map
+		// Record identity for O(1) DeleteAddress and save entry in map
+		Wrapper->SetLookupIdentity(identity);
 		g_map[CacheIndex][identity] = Wrapper;
 	}
 
@@ -176,12 +210,25 @@ public:
 
 		constexpr size_t CacheIndex = AddressCacheIndex<T>::CacheIndex;
 
+		IUnknown* identity = Wrapper->GetLookupIdentity();
+		if (identity)
+		{
+			auto it = g_map[CacheIndex].find(identity);
+			if (it != g_map[CacheIndex].end() && it->second == Wrapper)
+			{
+				g_map[CacheIndex].erase(it);
+				Wrapper->SetLookupIdentity(nullptr);
+				return;
+			}
+		}
+
 		auto it = std::find_if(g_map[CacheIndex].begin(), g_map[CacheIndex].end(),
 			[=](auto& Map) -> bool { return Map.second == Wrapper; });
 		if (it != g_map[CacheIndex].end())
 		{
 			g_map[CacheIndex].erase(it);
 		}
+		Wrapper->SetLookupIdentity(nullptr);
 	}
 
 	void DeleteAll()
@@ -208,16 +255,18 @@ public:
 class StateBlockCache
 {
 private:
-	std::list<m_IDirect3DStateBlock9*> stateBlocks;
+	m_IDirect3DStateBlock9* head = nullptr;
+	m_IDirect3DStateBlock9* tail = nullptr;
+	size_t count = 0;
 
 public:
-	StateBlockCache() {}
-	~StateBlockCache() {}
+	StateBlockCache() = default;
+	~StateBlockCache() = default;
 
-	inline size_t size() { return stateBlocks.size(); }
-	inline bool empty() { return stateBlocks.empty(); }
-	inline m_IDirect3DStateBlock9* back() { return stateBlocks.empty() ? nullptr : stateBlocks.back(); }
-	inline m_IDirect3DStateBlock9* front() { return stateBlocks.empty() ? nullptr : stateBlocks.front(); }
+	inline size_t size() const { return count; }
+	inline bool empty() const { return count == 0; }
+	inline m_IDirect3DStateBlock9* back() const { return tail; }
+	inline m_IDirect3DStateBlock9* front() const { return head; }
 	void AddStateBlock(m_IDirect3DStateBlock9* stateBlock);
 	void RemoveStateBlock(m_IDirect3DStateBlock9* stateBlock);
 };

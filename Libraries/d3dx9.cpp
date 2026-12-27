@@ -17,21 +17,68 @@
 #define WIN32_LEAN_AND_MEAN
 #include "d3dx9.h"
 #include <string>
+#include <type_traits>
 #include "External\MemoryModule\MemoryModule.h"
 #include "ComPtr.h"
 #include "IClassFactory\IClassFactory.h"
 #include "Utils\Utils.h"
 #include "Logging\Logging.h"
 
-#define D3DX_DEFINE_FUNCT(procName) \
-	PFN_ ## procName procName = nullptr;
-
 #define D3DX_LOAD_FUNCT(procName) \
-	procName = reinterpret_cast<PFN_ ## procName>(GetProcAddress(dll, #procName)); \
-	if (!procName) Logging::Log() << __FUNCTION__ << " Error: failed to find d3dx9 '" << #procName << "' function!";
+	{ \
+		PFN_ ## procName loaded = reinterpret_cast<PFN_ ## procName>(GetProcAddress(dll, #procName)); \
+		if (!loaded) Logging::Log() << __FUNCTION__ << " Error: failed to find d3dx9 '" << #procName << "' function!"; \
+		InterlockedExchangePointer(reinterpret_cast<PVOID*>(&procName), reinterpret_cast<PVOID>(loaded)); \
+	}
 
-VISIT_D3DX_MODULE_FUNCT(D3DX_DEFINE_FUNCT);
-VISIT_D3DX_COMPILE_FUNCT(D3DX_DEFINE_FUNCT);
+namespace
+{
+	INIT_ONCE g_D3dx9InitOnce = INIT_ONCE_STATIC_INIT;
+	INIT_ONCE g_D3dCompileInitOnce = INIT_ONCE_STATIC_INIT;
+
+	void EnsureD3dx9Module();
+	void EnsureD3dCompileModule();
+
+	template <typename FnPtr, typename Enable = void>
+	struct LazyD3dxThunk;
+
+	template <typename Ret, typename... Args>
+	struct LazyD3dxThunk<Ret(WINAPI*)(Args...)>
+	{
+		using FnPtr = Ret(WINAPI*)(Args...);
+		template <FnPtr* Target, void(*Loader)()>
+		static Ret WINAPI Call(Args... args)
+		{
+			Loader();
+			FnPtr real = static_cast<FnPtr>(InterlockedCompareExchangePointer(reinterpret_cast<PVOID*>(Target), nullptr, nullptr));
+			if (real && real != &Call<Target, Loader>)
+			{
+				return real(args...);
+			}
+			if constexpr (std::is_same_v<Ret, HRESULT>)
+			{
+				return E_FAIL;
+			}
+			else if constexpr (std::is_pointer_v<Ret>)
+			{
+				return nullptr;
+			}
+			else
+			{
+				return Ret{};
+			}
+		}
+	};
+}
+
+#define D3DX_DEFINE_MODULE_FUNCT(procName) \
+	PFN_ ## procName procName = &LazyD3dxThunk<PFN_ ## procName>::Call<&procName, EnsureD3dx9Module>;
+
+#define D3DX_DEFINE_COMPILE_FUNCT(procName) \
+	PFN_ ## procName procName = &LazyD3dxThunk<PFN_ ## procName>::Call<&procName, EnsureD3dCompileModule>;
+
+VISIT_D3DX_MODULE_FUNCT(D3DX_DEFINE_MODULE_FUNCT);
+VISIT_D3DX_COMPILE_FUNCT(D3DX_DEFINE_COMPILE_FUNCT);
 
 typedef HRESULT(WINAPI* PFN_D3DXLoadSurfaceFromMemory)(LPDIRECT3DSURFACE9 pDestSurface, const PALETTEENTRY* pDestPalette, const RECT* pDestRect, LPCVOID pSrcMemory, D3DFORMAT SrcFormat, UINT SrcPitch, const PALETTEENTRY* pSrcPalette, const RECT* pSrcRect, DWORD Filter, D3DCOLOR ColorKey);
 typedef HRESULT(WINAPI* PFN_D3DXLoadSurfaceFromSurface)(LPDIRECT3DSURFACE9 pDestSurface, const PALETTEENTRY* pDestPalette, const RECT* pDestRect, LPDIRECT3DSURFACE9 pSrcSurface, const PALETTEENTRY* pSrcPalette, const RECT* pSrcRect, DWORD Filter, D3DCOLOR ColorKey);
@@ -46,35 +93,21 @@ FARPROC f_D3DXAssembleShader = (FARPROC)*D3DXAssembleShader;
 FARPROC f_D3DXDisassembleShader = (FARPROC)*D3DXDisassembleShader;
 FARPROC f_D3DXLoadSurfaceFromSurface = (FARPROC)*D3DXLoadSurfaceFromSurface;
 
-void LoadD3dx9()
+static BOOL CALLBACK InitD3dx9OnceCallback(PINIT_ONCE, PVOID, PVOID*)
 {
-	static bool RunOnce = true;
-	if (!RunOnce)
+	Logging::Log() << "Loading d3dx9_43.dll";
+
+	HMODULE dll = LoadLibraryA("d3dx9_43.dll");
+	d3dx9Module = dll;
+	if (dll)
 	{
-		return;
-	}
-	RunOnce = false;
-
-	Logging::Log() << "Loading d3dx9 libraries";
-
-	d3dx9Module = LoadLibraryA("d3dx9_43.dll");
-	d3dCompileModule = LoadLibraryA("d3dcompiler_47.dll");
-	if (!d3dCompileModule)
-	{
-		d3dCompileModule = LoadLibraryA("d3dcompiler_43.dll");
-	}
-
-	if (d3dx9Module)
-	{
-		const HMODULE dll = d3dx9Module;
-
-		p_D3DXLoadSurfaceFromMemory = reinterpret_cast<PFN_D3DXLoadSurfaceFromMemory>(GetProcAddress(d3dx9Module, "D3DXLoadSurfaceFromMemory"));
+		p_D3DXLoadSurfaceFromMemory = reinterpret_cast<PFN_D3DXLoadSurfaceFromMemory>(GetProcAddress(dll, "D3DXLoadSurfaceFromMemory"));
 		if (!p_D3DXLoadSurfaceFromMemory)
 		{
 			Logging::Log() << __FUNCTION__ << " Error: failed to find d3dx9 'D3DXLoadSurfaceFromMemory' function!";
 		}
 
-		p_D3DXLoadSurfaceFromSurface = reinterpret_cast<PFN_D3DXLoadSurfaceFromSurface>(GetProcAddress(d3dx9Module, "D3DXLoadSurfaceFromSurface"));
+		p_D3DXLoadSurfaceFromSurface = reinterpret_cast<PFN_D3DXLoadSurfaceFromSurface>(GetProcAddress(dll, "D3DXLoadSurfaceFromSurface"));
 		if (!p_D3DXLoadSurfaceFromSurface)
 		{
 			Logging::Log() << __FUNCTION__ << " Error: failed to find d3dx9 'D3DXLoadSurfaceFromSurface' function!";
@@ -86,16 +119,49 @@ void LoadD3dx9()
 	{
 		Logging::Log() << __FUNCTION__ << " Error: failed to load d3dx9 module!";
 	}
-	if (d3dCompileModule)
-	{
-		const HMODULE dll = d3dCompileModule;
 
+	return TRUE;
+}
+
+static BOOL CALLBACK InitD3dCompileOnceCallback(PINIT_ONCE, PVOID, PVOID*)
+{
+	Logging::Log() << "Loading d3dcompiler library";
+
+	HMODULE dll = LoadLibraryA("d3dcompiler_47.dll");
+	if (!dll)
+	{
+		dll = LoadLibraryA("d3dcompiler_43.dll");
+	}
+	d3dCompileModule = dll;
+	if (dll)
+	{
 		VISIT_D3DX_COMPILE_FUNCT(D3DX_LOAD_FUNCT);
 	}
 	else
 	{
 		Logging::Log() << __FUNCTION__ << " Error: failed to load d3dx9 compile module!";
 	}
+
+	return TRUE;
+}
+
+namespace
+{
+	void EnsureD3dx9Module()
+	{
+		InitOnceExecuteOnce(&g_D3dx9InitOnce, InitD3dx9OnceCallback, nullptr, nullptr);
+	}
+
+	void EnsureD3dCompileModule()
+	{
+		InitOnceExecuteOnce(&g_D3dCompileInitOnce, InitD3dCompileOnceCallback, nullptr, nullptr);
+	}
+}
+
+void LoadD3dx9()
+{
+	// Deferred: d3dx9_43.dll and d3dcompiler_47.dll are lazy-loaded via InitOnceExecuteOnce
+	// on first actual use so DLL_PROCESS_ATTACH does not perform synchronous disk loads under loader lock.
 }
 
 static void MarkSurfaceAsDirty(LPDIRECT3DSURFACE9 pDestSurface, const RECT* pDestRect)
@@ -165,6 +231,12 @@ HRESULT WINAPI D3DXLoadSurfaceFromMemory(LPDIRECT3DSURFACE9 pDestSurface, const 
 		pDestSurface = pDestRealSurface;
 	}
 
+	EnsureD3dx9Module();
+	if (!p_D3DXLoadSurfaceFromMemory)
+	{
+		return E_FAIL;
+	}
+
 	HRESULT hr = p_D3DXLoadSurfaceFromMemory(pDestSurface, pDestPalette, pDestRect, pSrcMemory, SrcFormat, SrcPitch, pSrcPalette, pSrcRect, Filter, ColorKey);
 
 	if (FAILED(hr))
@@ -193,6 +265,12 @@ HRESULT WINAPI D3DXLoadSurfaceFromSurface(LPDIRECT3DSURFACE9 pDestSurface, const
 	if (SUCCEEDED(pSrcSurface->QueryInterface(IID_GetRealInterface, (void**)&pSrcRealSurface)))
 	{
 		pSrcSurface = pSrcRealSurface;
+	}
+
+	EnsureD3dx9Module();
+	if (!p_D3DXLoadSurfaceFromSurface)
+	{
+		return E_FAIL;
 	}
 
 	HRESULT hr = p_D3DXLoadSurfaceFromSurface(pDestSurface, pDestPalette, pDestRect, pSrcSurface, pSrcPalette, pSrcRect, Filter, ColorKey);

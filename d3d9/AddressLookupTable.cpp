@@ -109,20 +109,55 @@ m_IDirect3DDXVADevice9* AddressLookupTableD3d9::CreateInterface<m_IDirect3DDXVAD
 
 void StateBlockCache::AddStateBlock(m_IDirect3DStateBlock9* stateBlock)
 {
-	if (stateBlock == nullptr) return;
-
-	auto it = std::find(stateBlocks.begin(), stateBlocks.end(), stateBlock);
-	if (it == stateBlocks.end())
+	if (stateBlock == nullptr || stateBlock->CacheOwner != nullptr)
 	{
-		stateBlocks.push_back(stateBlock);
+		return;
 	}
+
+	stateBlock->CacheOwner = this;
+	stateBlock->CachePrev = tail;
+	stateBlock->CacheNext = nullptr;
+
+	if (tail)
+	{
+		tail->CacheNext = stateBlock;
+	}
+	else
+	{
+		head = stateBlock;
+	}
+
+	tail = stateBlock;
+	++count;
 }
 
 void StateBlockCache::RemoveStateBlock(m_IDirect3DStateBlock9* stateBlock)
 {
-	auto it = std::find(stateBlocks.begin(), stateBlocks.end(), stateBlock);
-	if (it != stateBlocks.end())
+	if (stateBlock == nullptr || stateBlock->CacheOwner != this)
 	{
-		stateBlocks.erase(it);
+		return;
 	}
+
+	if (stateBlock->CachePrev)
+	{
+		stateBlock->CachePrev->CacheNext = stateBlock->CacheNext;
+	}
+	else
+	{
+		head = stateBlock->CacheNext;
+	}
+
+	if (stateBlock->CacheNext)
+	{
+		stateBlock->CacheNext->CachePrev = stateBlock->CachePrev;
+	}
+	else
+	{
+		tail = stateBlock->CachePrev;
+	}
+
+	stateBlock->CacheOwner = nullptr;
+	stateBlock->CachePrev = nullptr;
+	stateBlock->CacheNext = nullptr;
+	--count;
 }

@@ -76,6 +76,7 @@ private:
 
 	// Frame counter
 	double AverageFPSCounter = 0.0;
+	double frameTimesSum = 0.0;
 	std::deque<std::pair<std::chrono::steady_clock::time_point, std::chrono::duration<double>>> frameTimes;	// Store frame times in a deque
 	std::chrono::steady_clock::time_point startTime = std::chrono::steady_clock::now();	// Store start time for PFS counter
 
@@ -130,8 +131,36 @@ private:
 		m_IDirect3DSurface9* RenderTarget = nullptr;
 	} msaa;
 
+	struct {
+		uint8_t cacheClipPlane : 1;
+		uint8_t envCubeMapFix : 1;
+		uint8_t forceMipMapUsage : 1;
+		uint8_t deviceMultiSampleFlag : 1;
+		uint8_t depthBiasActive : 1;
+		uint8_t flipExActive : 1;
+		uint8_t isForcingD3d9to9Ex : 1;
+	} hotFlags = {};
+
 	void ApplyPreDrawFixes();
 	void ApplyPostDrawFixes();
+	inline void ApplyPreDrawFixesFast()
+	{
+		if ((hotFlags.cacheClipPlane && isClipPlaneSet && (ClipPlaneRenderState & 0x3Fu)) ||
+			hotFlags.envCubeMapFix ||
+			IsUsingForcedMipMapTexture ||
+			hotFlags.deviceMultiSampleFlag)
+		{
+			ApplyPreDrawFixes();
+		}
+	}
+	inline void ApplyPostDrawFixesFast()
+	{
+		if ((IsUsingForcedMipMapTexture && ssMipFilter == D3DTEXF_NONE) ||
+			(msaa.MultiSampleMismatch && msaa.RenderTarget))
+		{
+			ApplyPostDrawFixes();
+		}
+	}
 	void ApplyPrePresentFixes();
 
 	void ApplyClipPlanes();

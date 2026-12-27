@@ -124,7 +124,7 @@ D3DRESOURCETYPE m_IDirect3DIndexBuffer9::GetType(THIS)
 {
 	Logging::LogDebug() << __FUNCTION__ << " (" << this << ")";
 
-	return ProxyInterface->GetType();
+	return D3DRTYPE_INDEXBUFFER;
 }
 
 HRESULT m_IDirect3DIndexBuffer9::Lock(THIS_ UINT OffsetToLock, UINT SizeToLock, void** ppbData, DWORD Flags)

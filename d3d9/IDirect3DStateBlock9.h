@@ -2,10 +2,15 @@
 
 class m_IDirect3DStateBlock9 final : public IDirect3DStateBlock9, public AddressLookupTableD3d9Object
 {
+	friend class StateBlockCache;
+
 private:
 	LPDIRECT3DSTATEBLOCK9 ProxyInterface;
 	m_IDirect3DDevice9Ex* m_pDeviceEx;
 	const IID WrapperID = IID_IDirect3DStateBlock9;
+	StateBlockCache* CacheOwner = nullptr;
+	m_IDirect3DStateBlock9* CachePrev = nullptr;
+	m_IDirect3DStateBlock9* CacheNext = nullptr;
 
 public:
 	m_IDirect3DStateBlock9(LPDIRECT3DSTATEBLOCK9 pBlock9, m_IDirect3DDevice9Ex* pDevice) : ProxyInterface(pBlock9), m_pDeviceEx(pDevice)

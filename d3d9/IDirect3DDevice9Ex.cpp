@@ -502,26 +502,29 @@ void m_IDirect3DDevice9Ex::ExecuteSpinWaitPacing()
 
 		if (pEventQuery && EventQueryIssued)
 		{
-			static const LARGE_INTEGER freq = []() {
+			static const LONGLONG maxSpinTicks = []() {
 				LARGE_INTEGER f = {};
 				QueryPerformanceFrequency(&f);
-				return f;
+				// Max spin timeout: 500 microseconds (0.5ms)
+				return (f.QuadPart * 500) / 1000000;
 			}();
-			// Max spin timeout: 500 microseconds (0.5ms)
-			LONGLONG maxSpinTicks = (freq.QuadPart * 500) / 1000000;
 			LARGE_INTEGER startQpc = {}, curQpc = {};
 			QueryPerformanceCounter(&startQpc);
 
 			// Flush on initial query call to ensure GPU receives query, subsequent checks non-flushing
 			DWORD flags = D3DGETDATA_FLUSH;
+			UINT iter = 0;
 			while (pEventQuery->GetData(nullptr, 0, flags) == S_FALSE)
 			{
 				flags = 0;
 				YieldProcessor();
-				QueryPerformanceCounter(&curQpc);
-				if (curQpc.QuadPart - startQpc.QuadPart >= maxSpinTicks)
+				if ((++iter & 15u) == 0u)
 				{
-					break;
+					QueryPerformanceCounter(&curQpc);
+					if (curQpc.QuadPart - startQpc.QuadPart >= maxSpinTicks)
+					{
+						break;
+					}
 				}
 			}
 			EventQueryIssued = false;
@@ -538,30 +541,11 @@ void m_IDirect3DDevice9Ex::IssueSpinWaitPacing()
 	}
 }
 
-static bool IsDeviceUsingFlipEx(IDirect3DDevice9* pDevice)
-{
-	if (!Config.FlipEx || !pDevice)
-	{
-		return false;
-	}
-
-	ComPtr<IDirect3DSwapChain9> pSwapChain;
-	D3DPRESENT_PARAMETERS pp = {};
-	if (SUCCEEDED(pDevice->GetSwapChain(0, pSwapChain.GetAddressOf())) &&
-		pSwapChain.Get() &&
-		SUCCEEDED(pSwapChain->GetPresentParameters(&pp)))
-	{
-		return pp.SwapEffect == D3DSWAPEFFECT_FLIPEX;
-	}
-
-	return false;
-}
-
 HRESULT m_IDirect3DDevice9Ex::Present(CONST RECT* pSourceRect, CONST RECT* pDestRect, HWND hDestWindowOverride, CONST RGNDATA* pDirtyRegion)
 {
 	Logging::LogDebug() << __FUNCTION__ << " (" << this << ")";
 
-	if (IsForcingD3d9to9Ex())
+	if (hotFlags.isForcingD3d9to9Ex)
 	{
 		if (SUCCEEDED(PresentEx(pSourceRect, pDestRect, hDestWindowOverride, pDirtyRegion, 0)))
 		{
@@ -1469,7 +1453,7 @@ HRESULT m_IDirect3DDevice9Ex::SetRenderState(D3DRENDERSTATETYPE State, DWORD Val
 			return D3D_OK;
 		}
 	}
-	if (State == D3DRS_DEPTHBIAS)
+	if (hotFlags.depthBiasActive && State == D3DRS_DEPTHBIAS)
 	{
 		union {
 			DWORD d;
@@ -1613,7 +1597,10 @@ HRESULT m_IDirect3DDevice9Ex::SetTexture(DWORD Stage, IDirect3DBaseTexture9* pTe
 		switch (pTexture->GetType())
 		{
 		case D3DRTYPE_TEXTURE:
-			isForcedMipMapTexture = static_cast<m_IDirect3DTexture9*>(pTexture)->ForcingMipMaps();
+			if (hotFlags.forceMipMapUsage)
+			{
+				isForcedMipMapTexture = static_cast<m_IDirect3DTexture9*>(pTexture)->ForcingMipMaps();
+			}
 			pTexture = static_cast<m_IDirect3DTexture9*>(pTexture)->GetProxyInterface();
 			break;
 		case D3DRTYPE_VOLUMETEXTURE:
@@ -1632,15 +1619,21 @@ HRESULT m_IDirect3DDevice9Ex::SetTexture(DWORD Stage, IDirect3DBaseTexture9* pTe
 
 	if (SUCCEEDED(hr))
 	{
-		if (Stage < MAX_TEXTURE_STAGES)
+		if (hotFlags.envCubeMapFix)
 		{
-			isTextureCubeMap[Stage] = isTexCube;
+			if (Stage < MAX_TEXTURE_STAGES)
+			{
+				isTextureCubeMap[Stage] = isTexCube;
+			}
+			if (Stage == 0)
+			{
+				isBlankTextureUsed = false;
+				pCurrentTexture = pTexture;
+			}
 		}
-		if (Stage == 0)
+		if (hotFlags.forceMipMapUsage && Stage == 0)
 		{
-			isBlankTextureUsed = false;
 			IsUsingForcedMipMapTexture = isForcedMipMapTexture;
-			pCurrentTexture = pTexture;
 		}
 	}
 
@@ -1660,18 +1653,15 @@ HRESULT m_IDirect3DDevice9Ex::SetTextureStageState(DWORD Stage, D3DTEXTURESTAGES
 
 	HRESULT hr = ProxyInterface->SetTextureStageState(Stage, Type, Value);
 
-	if (SUCCEEDED(hr))
+	if (hotFlags.envCubeMapFix && SUCCEEDED(hr) && Stage < MAX_TEXTURE_STAGES)
 	{
-		if (Stage < MAX_TEXTURE_STAGES)
+		if (Type == D3DTSS_TEXCOORDINDEX)
 		{
-			if (Type == D3DTSS_TEXCOORDINDEX)
-			{
-				texCoordIndex[Stage] = Value;
-			}
-			else if (Type == D3DTSS_TEXTURETRANSFORMFLAGS)
-			{
-				texTransformFlags[Stage] = Value;
-			}
+			texCoordIndex[Stage] = Value;
+		}
+		else if (Type == D3DTSS_TEXTURETRANSFORMFLAGS)
+		{
+			texTransformFlags[Stage] = Value;
 		}
 	}
 
@@ -1826,11 +1816,11 @@ HRESULT m_IDirect3DDevice9Ex::DrawPrimitive(D3DPRIMITIVETYPE PrimitiveType, UINT
 {
 	Logging::LogDebug() << __FUNCTION__ << " (" << this << ")";
 
-	ApplyPreDrawFixes();
+	ApplyPreDrawFixesFast();
 
 	HRESULT hr = ProxyInterface->DrawPrimitive(PrimitiveType, StartVertex, PrimitiveCount);
 
-	ApplyPostDrawFixes();
+	ApplyPostDrawFixesFast();
 
 	return hr;
 }
@@ -1839,11 +1829,11 @@ HRESULT m_IDirect3DDevice9Ex::DrawIndexedPrimitive(THIS_ D3DPRIMITIVETYPE Type, 
 {
 	Logging::LogDebug() << __FUNCTION__ << " (" << this << ")";
 
-	ApplyPreDrawFixes();
+	ApplyPreDrawFixesFast();
 
 	HRESULT hr = ProxyInterface->DrawIndexedPrimitive(Type, BaseVertexIndex, MinVertexIndex, NumVertices, startIndex, primCount);
 
-	ApplyPostDrawFixes();
+	ApplyPostDrawFixesFast();
 
 	return hr;
 }
@@ -1852,11 +1842,11 @@ HRESULT m_IDirect3DDevice9Ex::DrawPrimitiveUP(D3DPRIMITIVETYPE PrimitiveType, UI
 {
 	Logging::LogDebug() << __FUNCTION__ << " (" << this << ")";
 
-	ApplyPreDrawFixes();
+	ApplyPreDrawFixesFast();
 
 	HRESULT hr = ProxyInterface->DrawPrimitiveUP(PrimitiveType, PrimitiveCount, pVertexStreamZeroData, VertexStreamZeroStride);
 
-	ApplyPostDrawFixes();
+	ApplyPostDrawFixesFast();
 
 	return hr;
 }
@@ -1865,11 +1855,11 @@ HRESULT m_IDirect3DDevice9Ex::DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE PrimitiveT
 {
 	Logging::LogDebug() << __FUNCTION__ << " (" << this << ")";
 
-	ApplyPreDrawFixes();
+	ApplyPreDrawFixesFast();
 
 	HRESULT hr = ProxyInterface->DrawIndexedPrimitiveUP(PrimitiveType, MinIndex, NumVertices, PrimitiveCount, pIndexData, IndexDataFormat, pVertexStreamZeroData, VertexStreamZeroStride);
 
-	ApplyPostDrawFixes();
+	ApplyPostDrawFixesFast();
 
 	return hr;
 }
@@ -2316,7 +2306,7 @@ HRESULT m_IDirect3DDevice9Ex::PresentEx(THIS_ CONST RECT* pSourceRect, CONST REC
 
 	Utils::PacingTelemetryBegin();
 
-	if (IsDeviceUsingFlipEx(ProxyInterfaceEx))
+	if (hotFlags.flipExActive)
 	{
 		pSourceRect = nullptr;
 		pDestRect = nullptr;
@@ -2627,13 +2617,13 @@ HRESULT m_IDirect3DDevice9Ex::GetDisplayModeEx(THIS_ UINT iSwapChain, D3DDISPLAY
 void m_IDirect3DDevice9Ex::ApplyPreDrawFixes()
 {
 	// CacheClipPlane
-	if (Config.CacheClipPlane && isClipPlaneSet)
+	if (hotFlags.cacheClipPlane && isClipPlaneSet && (ClipPlaneRenderState & 0x3Fu))
 	{
 		ApplyClipPlanes();
 	}
 
 	// Fix environment map cubes
-	if (Config.EnvironmentCubeMapFix)
+	if (hotFlags.envCubeMapFix)
 	{
 		SetEnvironmentCubeMapTexture();
 	}
@@ -2649,7 +2639,7 @@ void m_IDirect3DDevice9Ex::ApplyPreDrawFixes()
 	}
 
 	// Handle render target and depth stencil mismatch
-	if (DeviceDetails.DeviceMultiSampleFlag)
+	if (hotFlags.deviceMultiSampleFlag)
 	{
 		msaa.RenderTarget = nullptr;
 		msaa.MultiSampleMismatch = msaa.RenderTargetNonMultiSampled && !msaa.DepthStencilNonMultiSampled && !msaa.NullDepthStencil;
@@ -2865,22 +2855,43 @@ namespace
 			{
 				return 0;
 			}
-			uint8_t* codeBase = reinterpret_cast<uint8_t*>(hMain) + nt->OptionalHeader.BaseOfCode;
+			size_t baseOfCode = nt->OptionalHeader.BaseOfCode;
 			size_t codeSize = nt->OptionalHeader.SizeOfCode;
+			size_t imageSize = nt->OptionalHeader.SizeOfImage;
+			if (baseOfCode >= imageSize || codeSize < 23)
+			{
+				return 0;
+			}
+			if (codeSize > imageSize - baseOfCode)
+			{
+				codeSize = imageSize - baseOfCode;
+			}
+
+			const uint8_t* codeBase = reinterpret_cast<const uint8_t*>(hMain) + baseOfCode;
+			const uint8_t* searchEnd = codeBase + (codeSize - 23) + 1;
+			const uint8_t* cur = codeBase;
 
 			// Pattern: 8B 3D [disp32] FF 15 [disp32] 89 C6 E8 [disp32] 39 F7 0F 84
-			for (size_t i = 0; i + 23 <= codeSize; ++i)
+			while (cur < searchEnd)
 			{
-				if (codeBase[i] == 0x8B && codeBase[i + 1] == 0x3D &&
-					codeBase[i + 6] == 0xFF && codeBase[i + 7] == 0x15 &&
-					codeBase[i + 12] == 0x89 && codeBase[i + 13] == 0xC6 &&
-					codeBase[i + 14] == 0xE8 &&
-					codeBase[i + 19] == 0x39 && codeBase[i + 20] == 0xF7 &&
-					codeBase[i + 21] == 0x0F && codeBase[i + 22] == 0x84)
+				const uint8_t* hit = static_cast<const uint8_t*>(memchr(cur, 0x8B, static_cast<size_t>(searchEnd - cur)));
+				if (!hit)
 				{
-					int32_t disp = *reinterpret_cast<int32_t*>(&codeBase[i + 2]);
-					return reinterpret_cast<uintptr_t>(&codeBase[i + 6]) + disp;
+					break;
 				}
+				uint16_t w0, w6, w12;
+				uint32_t d19;
+				memcpy(&w0, hit, sizeof(w0));
+				memcpy(&w6, hit + 6, sizeof(w6));
+				memcpy(&w12, hit + 12, sizeof(w12));
+				memcpy(&d19, hit + 19, sizeof(d19));
+				if (w0 == 0x3D8Bu && w6 == 0x15FFu && w12 == 0xC689u && hit[14] == 0xE8u && d19 == 0x840FF739u)
+				{
+					int32_t disp = 0;
+					memcpy(&disp, hit + 2, sizeof(disp));
+					return reinterpret_cast<uintptr_t>(hit + 6) + disp;
+				}
+				cur = hit + 1;
 			}
 		}
 		__except (EXCEPTION_EXECUTE_HANDLER)
@@ -2984,14 +2995,12 @@ void m_IDirect3DDevice9Ex::ApplyClipPlanes()
 {
 	Logging::LogDebug() << __FUNCTION__ << " (" << this << ")";
 
-	DWORD index = 0;
-	for (const auto plane : StoredClipPlanes)
+	DWORD mask = ClipPlaneRenderState & ((1u << MAX_CLIP_PLANES) - 1u);
+	unsigned long index = 0;
+	while (_BitScanForward(&index, mask))
 	{
-		if ((ClipPlaneRenderState & (1 << index)) != 0)
-		{
-			ProxyInterface->SetClipPlane(index, plane);
-		}
-		index++;
+		mask &= mask - 1u;
+		ProxyInterface->SetClipPlane(index, StoredClipPlanes[index]);
 	}
 }
 
@@ -3091,33 +3100,34 @@ void m_IDirect3DDevice9Ex::CalculateFPS()
 {
 	// Calculate frame time
 	auto endTime = std::chrono::steady_clock::now();
-	auto newstart = std::chrono::steady_clock::now();
 	std::chrono::duration<double> frameTime = endTime - startTime;
-	startTime = newstart;
+	startTime = endTime;
 
 	// Store the frame time along with the time it occurred
 	frameTimes.emplace_back(endTime, frameTime);
+	frameTimesSum += frameTime.count();
 
 	// Remove frame times older than FPS_CALCULATION_WINDOW
 	while (!frameTimes.empty() && (endTime - frameTimes.front().first) > FPS_CALCULATION_WINDOW)
 	{
+		frameTimesSum -= frameTimes.front().second.count();
 		frameTimes.pop_front();
 	}
 
 	if (frameTimes.empty())
 	{
+		frameTimesSum = 0.0;
 		// No frame times available
 		return;
 	}
 
-	double totalTime = 0.0;
-	for (const auto& entry : frameTimes)
+	if (frameTimesSum < 0.0)
 	{
-		totalTime += entry.second.count();
+		frameTimesSum = 0.0;
 	}
 
 	// Calculate average frame time
-	double averageFrameTime = totalTime / frameTimes.size();
+	double averageFrameTime = frameTimesSum / frameTimes.size();
 
 	// Calculate FPS
 	if (averageFrameTime > 0.0)
@@ -3757,7 +3767,26 @@ void m_IDirect3DDevice9Ex::SetEnvironmentCubeMapTexture()
 // Runs when device is created and on every successful Reset()
 void m_IDirect3DDevice9Ex::ReInitInterface()
 {
-	if (Config.D3d9to9Ex && !IsForcingD3d9to9Ex())
+	hotFlags.cacheClipPlane = Config.CacheClipPlane ? 1 : 0;
+	hotFlags.envCubeMapFix = Config.EnvironmentCubeMapFix ? 1 : 0;
+	hotFlags.forceMipMapUsage = Config.ForceMipMapUsage ? 1 : 0;
+	hotFlags.deviceMultiSampleFlag = DeviceDetails.DeviceMultiSampleFlag ? 1 : 0;
+	hotFlags.depthBiasActive = (Config.DepthBiasFactor != 0.0f || Config.DepthBiasDropOffValue != 0.0f) ? 1 : 0;
+	hotFlags.isForcingD3d9to9Ex = IsForcingD3d9to9Ex() ? 1 : 0;
+	hotFlags.flipExActive = 0;
+	if (Config.FlipEx && ProxyInterface)
+	{
+		ComPtr<IDirect3DSwapChain9> pSwapChain;
+		D3DPRESENT_PARAMETERS pp = {};
+		if (SUCCEEDED(ProxyInterface->GetSwapChain(0, pSwapChain.GetAddressOf())) &&
+			pSwapChain.Get() &&
+			SUCCEEDED(pSwapChain->GetPresentParameters(&pp)))
+		{
+			hotFlags.flipExActive = (pp.SwapEffect == D3DSWAPEFFECT_FLIPEX) ? 1 : 0;
+		}
+	}
+
+	if (Config.D3d9to9Ex && !hotFlags.isForcingD3d9to9Ex)
 	{
 		LOG_LIMIT(3, __FUNCTION__ << " Warning: Creating non-Ex interface when using D3d9to9Ex!");
 	}

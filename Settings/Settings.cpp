@@ -14,7 +14,7 @@
 *   3. This notice may not be removed or altered from any source distribution.
 */
 
-#include <regex>
+#include <cctype>
 #include <algorithm>
 #include "Settings.h"
 #include "Libraries\ScopeGuard.h"
@@ -200,17 +200,33 @@ void Settings::SetValue(char* name, char* value, void** setting)
 #endif
 }
 
+static std::string TrimAsciiWhitespace(const char* value)
+{
+	if (!value)
+	{
+		return {};
+	}
+	const char* start = value;
+	while (*start && std::isspace(static_cast<unsigned char>(*start)))
+	{
+		++start;
+	}
+	const char* end = start + strlen(start);
+	while (end > start && std::isspace(static_cast<unsigned char>(end[-1])))
+	{
+		--end;
+	}
+	return std::string(start, static_cast<size_t>(end - start));
+}
+
 // Set value for vector of strings
 void Settings::SetValue(char* name, char* value, std::vector<std::string>* setting)
 {
-	std::string newString;
-	newString.assign(value);
-	// Trim whitespaces
-	newString = std::regex_replace(newString, std::regex("^\\s+|\\s+$"), "");
+	std::string newString = TrimAsciiWhitespace(value);
 
 	if (!newString.empty() && _stricmp(newString.c_str(), "auto") != 0)
 	{
-		setting->push_back(newString);
+		setting->push_back(std::move(newString));
 #ifdef _DEBUG
 		Logging::Log() << name << " set to '" << setting->back().c_str() << "'";
 #else
@@ -222,14 +238,11 @@ void Settings::SetValue(char* name, char* value, std::vector<std::string>* setti
 // Set value for strings
 void Settings::SetValue(char* name, char* value, std::string* setting)
 {
-	std::string newString;
-	newString.assign(value);
-	// Trim whitespaces
-	newString = std::regex_replace(newString, std::regex("^\\s+|\\s+$"), "");
+	std::string newString = TrimAsciiWhitespace(value);
 
 	if (!newString.empty() && _stricmp(newString.c_str(), "auto") != 0)
 	{
-		setting->assign(newString);
+		setting->assign(std::move(newString));
 #ifdef _DEBUG
 		Logging::Log() << name << " set to '" << setting->c_str() << "'";
 #else
