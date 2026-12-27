@@ -733,7 +733,7 @@ void Utils::OptimizeRenderThread()
 
 	if (Config.RenderThreadIdealCore != 0)
 	{
-		DWORD cpuCount = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+		DWORD cpuCount = GetActiveProcessorCount(0);
 		BYTE idealProc = 2; // Default safe Core 1 (CPU 2)
 		if (Config.RenderThreadIdealCore > 1)
 		{
@@ -1938,7 +1938,7 @@ void Utils::ResetScreenSettings()
 	if (mouseSystemSettings.isSet)
 	{
 		MouseSystemSettings Mouse;
-		SystemParametersInfo(SPI_GETFONTSMOOTHING, 0, &Mouse.enabled, 0);
+		SystemParametersInfo(SPI_GETMOUSEVANISH, 0, &Mouse.enabled, 0);
 
 		// Update if mouse settings has changed
 		BOOL success = TRUE;

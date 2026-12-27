@@ -40,9 +40,9 @@ namespace GdiWrapper
 
 using namespace GdiWrapper;
 
-LPCSTR GetClassName(LPCSTR lpClassName) { return ((DWORD)lpClassName > 0xFFFF) ? lpClassName : "ClassName"; }
+LPCSTR GetClassName(LPCSTR lpClassName) { return ((ULONG_PTR)lpClassName > 0xFFFF) ? lpClassName : "ClassName"; }
 
-LPCWSTR GetClassName(LPCWSTR lpClassName) { return ((DWORD)lpClassName > 0xFFFF) ? lpClassName : L"ClassName"; }
+LPCWSTR GetClassName(LPCWSTR lpClassName) { return ((ULONG_PTR)lpClassName > 0xFFFF) ? lpClassName : L"ClassName"; }
 
 template <class D, class T>
 HWND WINAPI user_CreateWindowExT(D CreateWindowExT, DWORD dwExStyle, T lpClassName, T lpWindowName, DWORD dwStyle, int X, int Y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu, HINSTANCE hInstance, LPVOID lpParam)

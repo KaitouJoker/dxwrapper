@@ -289,7 +289,6 @@ void Settings::SetValue(char* name, char* value, float* setting)
 	char* end = nullptr;
 	float NewValue = strtof(value, &end);
 	if (end != value && std::abs(*setting - NewValue) > 0.0001f)
-	if ( std::abs(*setting - NewValue) > 0.0001f )
 	{
 		*setting = NewValue;
 #ifdef _DEBUG
@@ -306,7 +305,6 @@ void Settings::SetValue(char* name, char* value, double* setting)
 	char* end = nullptr;
 	double NewValue = strtod(value, &end);
 	if (end != value && std::abs(*setting - NewValue) > 0.0001)
-	if ( std::abs(*setting - NewValue) > 0.0001 )
 	{
 		*setting = NewValue;
 #ifdef _DEBUG
@@ -622,15 +620,17 @@ void CONFIG::Init()
 	{
 		const char* szEnvPrefix = "DXWRAPPER_";
 		char* szEnvVar = p_envStrings;
-		CreateScopedHeapBuffer(char, szSetting, MAX_PATH);
+		CreateScopedHeapBuffer(char, szSetting, MAX_ENV_VAR);
 
 		while (*szEnvVar)
 		{
 			if (!_strnicmp(szEnvVar, szEnvPrefix, strlen(szEnvPrefix)))
 			{
 				szEnvVar += strlen(szEnvPrefix);
-				strcpy_s(szSetting, MAX_ENV_VAR, szEnvVar);
-				Parse(szSetting, ParseCallback);
+				if (strlen(szEnvVar) < MAX_ENV_VAR && strcpy_s(szSetting, MAX_ENV_VAR, szEnvVar) == 0)
+				{
+					Parse(szSetting, ParseCallback);
+				}
 			}
 			szEnvVar += strlen(szEnvVar) + 1;
 		}

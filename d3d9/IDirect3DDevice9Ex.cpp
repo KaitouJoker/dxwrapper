@@ -538,29 +538,43 @@ void m_IDirect3DDevice9Ex::IssueSpinWaitPacing()
 	}
 }
 
+static bool IsDeviceUsingFlipEx(IDirect3DDevice9* pDevice)
+{
+	if (!Config.FlipEx || !pDevice)
+	{
+		return false;
+	}
+
+	ComPtr<IDirect3DSwapChain9> pSwapChain;
+	D3DPRESENT_PARAMETERS pp = {};
+	if (SUCCEEDED(pDevice->GetSwapChain(0, pSwapChain.GetAddressOf())) &&
+		pSwapChain.Get() &&
+		SUCCEEDED(pSwapChain->GetPresentParameters(&pp)))
+	{
+		return pp.SwapEffect == D3DSWAPEFFECT_FLIPEX;
+	}
+
+	return false;
+}
+
 HRESULT m_IDirect3DDevice9Ex::Present(CONST RECT* pSourceRect, CONST RECT* pDestRect, HWND hDestWindowOverride, CONST RGNDATA* pDirtyRegion)
 {
 	Logging::LogDebug() << __FUNCTION__ << " (" << this << ")";
 
-	Utils::OptimizeRenderThread();
-
-	Utils::PacingTelemetryBegin();
-
 	if (IsForcingD3d9to9Ex())
 	{
-		CONST RECT* pSrc = Config.FlipEx ? nullptr : pSourceRect;
-		CONST RECT* pDst = Config.FlipEx ? nullptr : pDestRect;
-		HWND hOverride = Config.FlipEx ? nullptr : hDestWindowOverride;
-		CONST RGNDATA* pDirty = Config.FlipEx ? nullptr : pDirtyRegion;
-
-		if (SUCCEEDED(PresentEx(pSrc, pDst, hOverride, pDirty, 0)))
+		if (SUCCEEDED(PresentEx(pSourceRect, pDestRect, hDestWindowOverride, pDirtyRegion, 0)))
 		{
 			return D3D_OK;
 		}
+		// PresentEx already ran OptimizeRenderThread(), PacingTelemetryBegin(), and ApplyPrePresentFixes()
 	}
-	// ApplyPrePresentFixes() is already called in PresentEx()
 	else
 	{
+		Utils::OptimizeRenderThread();
+
+		Utils::PacingTelemetryBegin();
+
 		ApplyPrePresentFixes();
 	}
 
@@ -2302,7 +2316,7 @@ HRESULT m_IDirect3DDevice9Ex::PresentEx(THIS_ CONST RECT* pSourceRect, CONST REC
 
 	Utils::PacingTelemetryBegin();
 
-	if (Config.FlipEx)
+	if (IsDeviceUsingFlipEx(ProxyInterfaceEx))
 	{
 		pSourceRect = nullptr;
 		pDestRect = nullptr;

@@ -32,7 +32,8 @@ void WINAPI D3d9Wrapper::genericQueryInterface(REFIID riid, REFIID WrapperID, LP
 			ComPtr<IDirect3D9> pD3D9Ex;
 			if (SUCCEEDED(pD3D9->QueryInterface(riid, (LPVOID*)pD3D9Ex.GetAddressOf())))
 			{
-				*ppvObj = pD3D9Ex.Get();
+				static_cast<IUnknown*>(*ppvObj)->Release();
+				*ppvObj = pD3D9Ex.Detach();
 				return;
 			}
 		}
@@ -45,7 +46,8 @@ void WINAPI D3d9Wrapper::genericQueryInterface(REFIID riid, REFIID WrapperID, LP
 		ComPtr<IDirect3DDevice9> pD3DDevice9;
 		if (SUCCEEDED(m_pDeviceEx->QueryInterface(riid, (LPVOID*)pD3DDevice9.GetAddressOf())))
 		{
-			*ppvObj = pD3DDevice9.Get();
+			static_cast<IUnknown*>(*ppvObj)->Release();
+			*ppvObj = pD3DDevice9.Detach();
 			return;
 		}
 		LOG_LIMIT(100, __FUNCTION__ << " Warning: not wrapping interface: " << riid << " from:" << WrapperID);

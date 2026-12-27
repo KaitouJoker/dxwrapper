@@ -181,7 +181,7 @@ void WriteMemory::WriteMemory()
 			(!Config.MemoryInfo[x].PatternString.empty() ? std::string(" Pattern: " + Config.MemoryInfo[x].PatternString).c_str() : "");
 	}
 
-	if (((DWORD)Config.VerifyMemoryInfo.AddressPointer == 0xFF && Config.VerifyMemoryInfo.Bytes[0] == 0xFF) ||
+	if ((reinterpret_cast<uintptr_t>(Config.VerifyMemoryInfo.AddressPointer) == 0xFF && !Config.VerifyMemoryInfo.Bytes.empty() && Config.VerifyMemoryInfo.Bytes[0] == 0xFF) ||
 		CheckMemoryAddress(Config.VerifyMemoryInfo.AddressPointer, &Config.VerifyMemoryInfo.Bytes[0], Config.VerifyMemoryInfo.Bytes.size()))
 	{
 		// Logging

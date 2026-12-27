@@ -82,10 +82,14 @@ HRESULT m_IDirect3DSwapChain9Ex::Present(THIS_ CONST RECT* pSourceRect, CONST RE
 
 	if (Config.FlipEx)
 	{
-		pSourceRect = nullptr;
-		pDestRect = nullptr;
-		hDestWindowOverride = nullptr;
-		pDirtyRegion = nullptr;
+		D3DPRESENT_PARAMETERS pp = {};
+		if (SUCCEEDED(ProxyInterface->GetPresentParameters(&pp)) && pp.SwapEffect == D3DSWAPEFFECT_FLIPEX)
+		{
+			pSourceRect = nullptr;
+			pDestRect = nullptr;
+			hDestWindowOverride = nullptr;
+			pDirtyRegion = nullptr;
+		}
 	}
 
 	if (m_pDeviceEx)

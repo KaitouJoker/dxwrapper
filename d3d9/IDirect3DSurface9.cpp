@@ -374,11 +374,6 @@ LPDIRECT3DSURFACE9 m_IDirect3DSurface9::GetNonMultiSampledSurface(DWORD Flags)
 		}
 		LOG_LIMIT(100, __FUNCTION__ << " Error: getting non-multi-sampled surface!");
 	}
-	else if (ShouldEmulateMultiSampledSurface())
-	{
-		const bool IncreamentUSN = !(Flags & D3DLOCK_READONLY);
-		PrepareWritingToSurface(IncreamentUSN);
-	}
 	return ProxyInterface;
 }
 

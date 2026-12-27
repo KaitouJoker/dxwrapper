@@ -92,10 +92,57 @@ __declspec(dllexport) void WINAPI DxWrapperLogging(const char* LogMessage)
 {
 	Logging::Log() << __FUNCTION__ << " " << LogMessage;
 }
+typedef LONG(NTAPI* pfnNtQueryTimerResolution)(PULONG MinimumResolution, PULONG MaximumResolution, PULONG CurrentResolution);
 typedef LONG(NTAPI* pfnNtSetTimerResolution)(ULONG DesiredResolution, BOOLEAN SetResolution, PULONG CurrentResolution);
+static bool g_NtTimerResolutionSet = false;
+static ULONG g_NtTimerResolution = 0;
+static bool g_TimeBeginPeriodSet = false;
+
 static void SetHighResolutionTimer()
 {
-	if (Config.TimerResolution100ns != 0)
+	if (Config.TimerResolution100ns == 0)
+	{
+		return;
+	}
+
+	ULONG desiredRes = Config.TimerResolution100ns;
+	HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+	if (ntdll)
+	{
+		pfnNtQueryTimerResolution NtQueryTimerResolution = (pfnNtQueryTimerResolution)GetProcAddress(ntdll, "NtQueryTimerResolution");
+		if (NtQueryTimerResolution)
+		{
+			ULONG minRes = 0, maxRes = 0, curRes = 0;
+			if (NtQueryTimerResolution(&minRes, &maxRes, &curRes) >= 0 && maxRes <= minRes)
+			{
+				if (desiredRes < maxRes) desiredRes = maxRes;
+				else if (desiredRes > minRes) desiredRes = minRes;
+			}
+		}
+
+		pfnNtSetTimerResolution NtSetTimerResolution = (pfnNtSetTimerResolution)GetProcAddress(ntdll, "NtSetTimerResolution");
+		if (NtSetTimerResolution)
+		{
+			ULONG curRes = 0;
+			if (NtSetTimerResolution(desiredRes, TRUE, &curRes) >= 0)
+			{
+				g_NtTimerResolutionSet = true;
+				g_NtTimerResolution = desiredRes;
+				Logging::Log() << "Successfully set NT timer resolution to " << desiredRes << " x 100ns (current: " << curRes << " x 100ns)";
+				return;
+			}
+		}
+	}
+
+	if (timeBeginPeriod(1) == TIMERR_NOERROR)
+	{
+		g_TimeBeginPeriodSet = true;
+	}
+}
+
+static void ResetHighResolutionTimer()
+{
+	if (g_NtTimerResolutionSet)
 	{
 		HMODULE ntdll = GetModuleHandleA("ntdll.dll");
 		if (ntdll)
@@ -104,14 +151,18 @@ static void SetHighResolutionTimer()
 			if (NtSetTimerResolution)
 			{
 				ULONG curRes = 0;
-				if (NtSetTimerResolution(Config.TimerResolution100ns, TRUE, &curRes) >= 0)
-				{
-					Logging::Log() << "Successfully set NT timer resolution to " << Config.TimerResolution100ns << " x 100ns (current: " << curRes << " x 100ns)";
-				}
+				NtSetTimerResolution(g_NtTimerResolution, FALSE, &curRes);
 			}
 		}
+		g_NtTimerResolutionSet = false;
+		g_NtTimerResolution = 0;
 	}
-	timeBeginPeriod(1);
+
+	if (g_TimeBeginPeriodSet)
+	{
+		timeEndPeriod(1);
+		g_TimeBeginPeriodSet = false;
+	}
 }
 
 #ifndef PROCESS_POWER_THROTTLING_CURRENT_VERSION
@@ -127,7 +178,7 @@ typedef struct _PROCESS_POWER_THROTTLING_STATE {
 #endif
 
 #ifndef ProcessPowerThrottling
-#define ProcessPowerThrottling (PROCESS_INFORMATION_CLASS)0x28
+#define ProcessPowerThrottling (PROCESS_INFORMATION_CLASS)4
 #endif
 
 typedef BOOL(WINAPI* pfnSetProcessInformation)(HANDLE hProcess, PROCESS_INFORMATION_CLASS ProcessInformationClass, LPVOID ProcessInformation, DWORD ProcessInformationSize);
@@ -172,9 +223,6 @@ static void OptimizeProcessPriority()
 			}
 		}
 	}
-
-	// Lock system and display into continuous active mode (disable screen dimming, idle CPU downclocking)
-	SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
 
 	// Completely disable Windows Power Throttling / EcoQoS / Efficiency Mode
 	if (Config.DisablePowerThrottling)
@@ -302,6 +350,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD fdwReason, LPVOID lpReserved)
 
 	static HANDLE hMutex = nullptr;
 	static bool FullscreenThreadStartedFlag = false;
+	static bool ExecutionStateSet = false;
 
 	switch (fdwReason)
 	{
@@ -895,7 +944,10 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD fdwReason, LPVOID lpReserved)
 		if (Config.DisableScreenSaver)
 		{
 			Logging::Log() << "Disabling Screen Saver and System Sleep Mode...";
-			SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+			if (SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) != 0)
+			{
+				ExecutionStateSet = true;
+			}
 		}
 
 		// Loaded
@@ -951,7 +1003,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD fdwReason, LPVOID lpReserved)
 
 				// Terminate the current process
 				Logging::Log() << __FUNCTION__ << " Terminating process!";
-				TerminateProcess(OpenProcess(PROCESS_ALL_ACCESS, false, GetCurrentProcessId()), 0);
+				TerminateProcess(GetCurrentProcess(), 0);
 			}
 		}
 		break;
@@ -1005,6 +1057,14 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD fdwReason, LPVOID lpReserved)
 		{
 			remove_handler(g_exception_handle);
 			g_exception_handle = nullptr;
+		}
+
+		// Reset timer resolution and execution state
+		ResetHighResolutionTimer();
+		if (ExecutionStateSet)
+		{
+			SetThreadExecutionState(ES_CONTINUOUS);
+			ExecutionStateSet = false;
 		}
 
 		// Reset screen back to original Windows settings to fix some display errors on exit
