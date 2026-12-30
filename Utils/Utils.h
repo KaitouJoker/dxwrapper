@@ -4,7 +4,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include "Wrappers\wrapper.h"
-#include "External\MemoryModule\MemoryModule.h"
 #include "Logging\Logging.h"
 #ifndef _TIMERAPI_H_
 #include "winmm.h"
@@ -70,8 +69,6 @@ namespace Utils
 	void LoadCustomDll();
 	void LoadPlugins();
 	void UnloadAllDlls();
-	HMEMORYMODULE LoadMemoryToDLL(LPVOID pMemory, DWORD Size);
-	HMEMORYMODULE LoadResourceToMemory(DWORD ResID);
 	DWORD ReverseBits(DWORD v);
 	DWORD ComputeRND(DWORD Seed, DWORD Num);
 	void DDrawResolutionHack(HMODULE hD3DIm);

@@ -1636,7 +1636,6 @@ HRESULT m_IDirect3DDevice9Ex::SetTexture(DWORD Stage, IDirect3DBaseTexture9* pTe
 		{
 			if (Stage < MAX_TEXTURE_STAGES)
 			{
-				isTextureCubeMap[Stage] = isTexCube;
 				if (isTexCube)
 				{
 					cubeTexMask |= static_cast<uint8_t>(1u << Stage);
@@ -2714,6 +2713,39 @@ void m_IDirect3DDevice9Ex::ApplyPreDrawFixes()
 				}
 			}
 
+			// Refresh RT0 multisample state (StateBlock::Apply may have swapped RT0)
+			if (msaa.boundRT[0])
+			{
+				D3DSURFACE_DESC Desc = {};
+				if (SUCCEEDED(msaa.boundRT[0]->GetDesc(&Desc)))
+				{
+					msaa.RenderTargetNonMultiSampled = (Desc.MultiSampleType == D3DMULTISAMPLE_NONE);
+				}
+			}
+			else
+			{
+				msaa.RenderTargetNonMultiSampled = false;
+			}
+
+			// Refresh depth-stencil multisample state (StateBlock::Apply may have swapped DS)
+			{
+				ComPtr<IDirect3DSurface9> pDepthStencil;
+				if (SUCCEEDED(ProxyInterface->GetDepthStencilSurface(pDepthStencil.GetAddressOf())) && pDepthStencil.Get())
+				{
+					msaa.NullDepthStencil = false;
+					D3DSURFACE_DESC Desc = {};
+					if (SUCCEEDED(pDepthStencil->GetDesc(&Desc)))
+					{
+						msaa.DepthStencilNonMultiSampled = (Desc.MultiSampleType == D3DMULTISAMPLE_NONE);
+					}
+				}
+				else
+				{
+					msaa.NullDepthStencil = true;
+					msaa.DepthStencilNonMultiSampled = false;
+				}
+			}
+
 			msaa.shadowStateValid = true;
 		}
 
@@ -3684,8 +3716,6 @@ void m_IDirect3DDevice9Ex::ReleaseResources(bool isReset)
 		BeginSceneCalled = false;
 
 		// For environment map cube
-		std::fill(std::begin(isTextureCubeMap), std::end(isTextureCubeMap), false);
-		std::fill(std::begin(isTransformCubeMap), std::end(isTransformCubeMap), false);
 		std::fill(std::begin(texCoordIndex), std::end(texCoordIndex), 0);
 		std::fill(std::begin(texTransformFlags), std::end(texTransformFlags), 0);
 		cubeTexMask = 0;
@@ -3754,7 +3784,6 @@ void m_IDirect3DDevice9Ex::CheckTransformForCubeMap(D3DTRANSFORMSTATETYPE State,
 			}
 
 			// Store cube map detection result
-			isTransformCubeMap[stage] = isCubeMap;
 			if (isCubeMap)
 			{
 				cubeXformMask |= static_cast<uint8_t>(1u << stage);

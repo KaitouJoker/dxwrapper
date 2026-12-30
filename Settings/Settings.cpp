@@ -14,6 +14,7 @@
 *   3. This notice may not be removed or altered from any source distribution.
 */
 
+#include <cassert>
 #include <cctype>
 #include <algorithm>
 #include "Settings.h"
@@ -81,27 +82,6 @@ namespace Settings
 #define VISIT_LOCAL_SETTINGS(visit) \
 	visit(Force16bitColor) \
 	visit(Force32bitColor)
-
-#define SET_LOCAL_VALUE(functionName) \
-	if (!_stricmp(name, #functionName)) \
-	{ \
-		SetValue(name, value, &functionName); \
-		return; \
-	}
-
-#define SET_VALUE(functionName) \
-	if (!_stricmp(name, #functionName)) \
-	{ \
-		SetValue(name, value, &Config.functionName); \
-		return; \
-	}
-
-#define SET_APPCOMPATDATA_VALUE(functionName) \
-	if (!_stricmp(name, #functionName)) \
-	{ \
-		SetValue(name, value, &Config.DXPrimaryEmulation[AppCompatDataType.functionName]); \
-		return; \
-	}
 
 #define CLEAR_VALUE(functionName) \
 	ClearValue(&Config.functionName);
@@ -379,7 +359,10 @@ void __stdcall Settings::ParseCallback(char* name, char* value)
 		ADD_LOCAL_ENTRY(DDrawCompatExperimental);
 		ADD_LOCAL_ENTRY(DDrawCompat30);
 		ADD_LOCAL_ENTRY(DDrawCompat31);
-		ADD_LOCAL_ENTRY(DisableHighDPIScaling);
+		addEntry("DisableHighDPIScaling", [](char* n, char* v) {
+			DisableHighDPIScaling_Set = true;
+			SetValue(n, v, &DisableHighDPIScaling);
+		});
 		ADD_LOCAL_ENTRY(ForceDirect3D9On12);
 		ADD_LOCAL_ENTRY(ForceMipMapAutoGen);
 
@@ -441,6 +424,17 @@ void __stdcall Settings::ParseCallback(char* name, char* value)
 		entries.erase(std::unique(entries.begin(), entries.end(), [](const SettingEntry& a, const SettingEntry& b) {
 			return _stricmp(a.name, b.name) == 0;
 		}), entries.end());
+
+#ifdef _DEBUG
+		for (size_t i = 0; i < entries.size(); ++i)
+		{
+			assert(entries[i].name && entries[i].apply);
+			if (i > 0)
+			{
+				assert(_stricmp(entries[i - 1].name, entries[i].name) < 0);
+			}
+		}
+#endif
 
 		return entries;
 	}();
@@ -676,14 +670,28 @@ void CONFIG::Init()
 	if (_stricmp(p_wName, p_pName) == 0)
 	{
 		strcpy_s(wrappername, MAX_PATH, processname);
-		strcpy_s(strrchr(wrappername, '\\'), MAX_PATH - strlen(wrappername), "\\dxwrapper.dll");
+		if (char* slash = strrchr(wrappername, '\\'))
+		{
+			strcpy_s(slash, MAX_PATH - static_cast<size_t>(slash - wrappername), "\\dxwrapper.dll");
+		}
 	}
 
 	// Get config path to include process name
 	strcpy_s(configpath, MAX_PATH, wrappername);
-	strcpy_s(strrchr(configpath, '.'), MAX_PATH - strlen(configpath), "-");
+	if (char* dot = strrchr(configpath, '.'))
+	{
+		*dot = '\0';
+	}
+	strcat_s(configpath, MAX_PATH, "-");
 	strcat_s(configpath, MAX_PATH, p_pName);
-	strcpy_s(strrchr(configpath, '.'), MAX_PATH - strlen(configpath), ".ini");
+	if (char* dot = strrchr(configpath, '.'))
+	{
+		strcpy_s(dot, MAX_PATH - static_cast<size_t>(dot - configpath), ".ini");
+	}
+	else
+	{
+		strcat_s(configpath, MAX_PATH, ".ini");
+	}
 
 	// Read defualt config file
 	char* szCfg = ReadFileContent(configpath);
@@ -700,7 +708,14 @@ void CONFIG::Init()
 	{
 		// Get config file path
 		strcpy_s(configpath, MAX_PATH, wrappername);
-		strcpy_s(strrchr(configpath, '.'), MAX_PATH - strlen(configpath), ".ini");
+		if (char* dot = strrchr(configpath, '.'))
+		{
+			strcpy_s(dot, MAX_PATH - static_cast<size_t>(dot - configpath), ".ini");
+		}
+		else
+		{
+			strcat_s(configpath, MAX_PATH, ".ini");
+		}
 
 		// Open config file
 		szCfg = ReadFileContent(configpath);

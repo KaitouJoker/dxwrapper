@@ -729,124 +729,122 @@ static DWORD CountSetBits(DWORD_PTR mask)
 
 DWORD_PTR Utils::GetPerformanceCoreAffinityMask()
 {
-	static DWORD_PTR s_pCoreMask = 0;
-	static bool s_Checked = false;
-	if (s_Checked) return s_pCoreMask;
-	s_Checked = true;
-
-	DWORD_PTR core0Mask = 0;
-	DWORD length = 0;
-	if (!GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &length) &&
-		GetLastError() == ERROR_INSUFFICIENT_BUFFER)
+	static const DWORD_PTR s_pCoreMask = []() -> DWORD_PTR
 	{
-		std::vector<uint8_t> buffer(length);
-		PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX info =
-			reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buffer.data());
-
-		if (GetLogicalProcessorInformationEx(RelationProcessorCore, info, &length))
+		DWORD_PTR core0Mask = 0;
+		DWORD length = 0;
+		if (!GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &length) &&
+			GetLastError() == ERROR_INSUFFICIENT_BUFFER)
 		{
-			BYTE minEfficiency = 0xFF;
-			BYTE maxEfficiency = 0;
+			std::vector<uint8_t> buffer(length);
+			PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX info =
+				reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buffer.data());
 
-			uint8_t* ptr = buffer.data();
-			while (ptr < buffer.data() + length)
+			if (GetLogicalProcessorInformationEx(RelationProcessorCore, info, &length))
 			{
-				auto cur = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(ptr);
-				if (cur->Relationship == RelationProcessorCore)
-				{
-					if (core0Mask == 0 && cur->Processor.GroupCount > 0 &&
-						cur->Processor.GroupMask[0].Group == 0 &&
-						(cur->Processor.GroupMask[0].Mask & 1) != 0)
-					{
-						core0Mask = static_cast<DWORD_PTR>(cur->Processor.GroupMask[0].Mask);
-					}
-					if (cur->Processor.EfficiencyClass < minEfficiency)
-					{
-						minEfficiency = cur->Processor.EfficiencyClass;
-					}
-					if (cur->Processor.EfficiencyClass > maxEfficiency)
-					{
-						maxEfficiency = cur->Processor.EfficiencyClass;
-					}
-				}
-				ptr += cur->Size;
-			}
+				BYTE minEfficiency = 0xFF;
+				BYTE maxEfficiency = 0;
 
-			// Hybrid CPU detected (e.g. Intel Alder/Raptor Lake with P-cores and E-cores)
-			if (minEfficiency < maxEfficiency)
-			{
-				DWORD_PTR mask = 0;
-				ptr = buffer.data();
+				uint8_t* ptr = buffer.data();
 				while (ptr < buffer.data() + length)
 				{
 					auto cur = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(ptr);
-					if (cur->Relationship == RelationProcessorCore && cur->Processor.EfficiencyClass == maxEfficiency)
+					if (cur->Relationship == RelationProcessorCore)
 					{
-						for (WORD g = 0; g < cur->Processor.GroupCount; ++g)
+						if (core0Mask == 0 && cur->Processor.GroupCount > 0 &&
+							cur->Processor.GroupMask[0].Group == 0 &&
+							(cur->Processor.GroupMask[0].Mask & 1) != 0)
 						{
-							if (cur->Processor.GroupMask[g].Group == 0)
-							{
-								mask |= static_cast<DWORD_PTR>(cur->Processor.GroupMask[g].Mask);
-							}
+							core0Mask = static_cast<DWORD_PTR>(cur->Processor.GroupMask[0].Mask);
+						}
+						if (cur->Processor.EfficiencyClass < minEfficiency)
+						{
+							minEfficiency = cur->Processor.EfficiencyClass;
+						}
+						if (cur->Processor.EfficiencyClass > maxEfficiency)
+						{
+							maxEfficiency = cur->Processor.EfficiencyClass;
 						}
 					}
 					ptr += cur->Size;
 				}
-				// Exclude Core 0 (DPC/ISR cluster) when at least 4 P-core LPs exist
-				if (CountSetBits(mask) >= 4 && (mask & ~core0Mask) != 0)
+
+				// Hybrid CPU detected (e.g. Intel Alder/Raptor Lake with P-cores and E-cores)
+				if (minEfficiency < maxEfficiency)
 				{
-					mask &= ~core0Mask;
-				}
-				s_pCoreMask = mask;
-				return s_pCoreMask;
-			}
-		}
-	}
-
-	// Non-hybrid CPU: check for AMD multi-CCD / X3D L3 cache domains in Group 0
-	length = 0;
-	if (!GetLogicalProcessorInformationEx(RelationCache, nullptr, &length) &&
-		GetLastError() == ERROR_INSUFFICIENT_BUFFER)
-	{
-		std::vector<uint8_t> buffer(length);
-		PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX info =
-			reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buffer.data());
-
-		if (GetLogicalProcessorInformationEx(RelationCache, info, &length))
-		{
-			DWORD l3Count = 0;
-			DWORD maxL3Size = 0;
-			DWORD_PTR bestL3Mask = 0;
-
-			uint8_t* ptr = buffer.data();
-			while (ptr < buffer.data() + length)
-			{
-				auto cur = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(ptr);
-				if (cur->Relationship == RelationCache &&
-					cur->Cache.Level == 3 &&
-					cur->Cache.GroupMask.Group == 0 &&
-					cur->Cache.GroupMask.Mask != 0)
-				{
-					++l3Count;
-					if (cur->Cache.CacheSize > maxL3Size)
+					DWORD_PTR mask = 0;
+					ptr = buffer.data();
+					while (ptr < buffer.data() + length)
 					{
-						maxL3Size = cur->Cache.CacheSize;
-						bestL3Mask = static_cast<DWORD_PTR>(cur->Cache.GroupMask.Mask);
+						auto cur = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(ptr);
+						if (cur->Relationship == RelationProcessorCore && cur->Processor.EfficiencyClass == maxEfficiency)
+						{
+							for (WORD g = 0; g < cur->Processor.GroupCount; ++g)
+							{
+								if (cur->Processor.GroupMask[g].Group == 0)
+								{
+									mask |= static_cast<DWORD_PTR>(cur->Processor.GroupMask[g].Mask);
+								}
+							}
+						}
+						ptr += cur->Size;
 					}
+					// Exclude Core 0 (DPC/ISR cluster) when at least 4 P-core LPs exist
+					if (CountSetBits(mask) >= 4 && (mask & ~core0Mask) != 0)
+					{
+						mask &= ~core0Mask;
+					}
+					return mask;
 				}
-				ptr += cur->Size;
-			}
-
-			if (l3Count >= 2 && bestL3Mask != 0)
-			{
-				if (CountSetBits(bestL3Mask) >= 4 && (bestL3Mask & ~core0Mask) != 0)
-				{
-					bestL3Mask &= ~core0Mask;
-				}
-				s_pCoreMask = bestL3Mask;
 			}
 		}
-	}
+
+		// Non-hybrid CPU: check for AMD multi-CCD / X3D L3 cache domains in Group 0
+		length = 0;
+		if (!GetLogicalProcessorInformationEx(RelationCache, nullptr, &length) &&
+			GetLastError() == ERROR_INSUFFICIENT_BUFFER)
+		{
+			std::vector<uint8_t> buffer(length);
+			PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX info =
+				reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buffer.data());
+
+			if (GetLogicalProcessorInformationEx(RelationCache, info, &length))
+			{
+				DWORD l3Count = 0;
+				DWORD maxL3Size = 0;
+				DWORD_PTR bestL3Mask = 0;
+
+				uint8_t* ptr = buffer.data();
+				while (ptr < buffer.data() + length)
+				{
+					auto cur = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(ptr);
+					if (cur->Relationship == RelationCache &&
+						cur->Cache.Level == 3 &&
+						cur->Cache.GroupMask.Group == 0 &&
+						cur->Cache.GroupMask.Mask != 0)
+					{
+						++l3Count;
+						if (cur->Cache.CacheSize > maxL3Size)
+						{
+							maxL3Size = cur->Cache.CacheSize;
+							bestL3Mask = static_cast<DWORD_PTR>(cur->Cache.GroupMask.Mask);
+						}
+					}
+					ptr += cur->Size;
+				}
+
+				if (l3Count >= 2 && bestL3Mask != 0)
+				{
+					if (CountSetBits(bestL3Mask) >= 4 && (bestL3Mask & ~core0Mask) != 0)
+					{
+						bestL3Mask &= ~core0Mask;
+					}
+					return bestL3Mask;
+				}
+			}
+		}
+		return 0;
+	}();
 	return s_pCoreMask;
 }
 
@@ -926,10 +924,10 @@ void Utils::OptimizeRenderThread()
 	if (Config.RenderThreadIdealCore != 0)
 	{
 		DWORD cpuCount = GetActiveProcessorCount(0);
-		BYTE idealProc = 2; // Default safe Core 1 (CPU 2)
+		DWORD idealProc = 2; // Default safe Core 1 (CPU 2)
 		if (Config.RenderThreadIdealCore > 1)
 		{
-			idealProc = static_cast<BYTE>(Config.RenderThreadIdealCore);
+			idealProc = Config.RenderThreadIdealCore;
 		}
 		else if (pCoreMask != 0)
 		{
@@ -937,16 +935,17 @@ void Utils::OptimizeRenderThread()
 			unsigned long idx = 0;
 			if (_BitScanForward64(&idx, static_cast<unsigned __int64>(pCoreMask)))
 			{
-				idealProc = static_cast<BYTE>(idx);
+				idealProc = idx;
 			}
 		}
-		if (cpuCount > 0 && idealProc >= cpuCount)
+		const DWORD maxProc = (cpuCount > 0 && cpuCount <= 64u) ? cpuCount : 64u;
+		if (idealProc >= maxProc)
 		{
-			idealProc = static_cast<BYTE>(cpuCount - 1);
+			idealProc = maxProc - 1;
 		}
 		PROCESSOR_NUMBER procNum = {};
 		procNum.Group = 0;
-		procNum.Number = idealProc;
+		procNum.Number = static_cast<BYTE>(idealProc);
 
 		typedef BOOL(WINAPI* pfnSetThreadIdealProcessorEx)(HANDLE, PPROCESSOR_NUMBER, PPROCESSOR_NUMBER);
 		HMODULE hKernel32 = GetModuleHandleA("kernel32.dll");
@@ -1006,11 +1005,27 @@ namespace PacingTelemetryInternal
 	static HANDLE s_WakeEvent = nullptr;
 	static std::atomic<bool> s_Running{ false };
 
+	static INIT_ONCE s_InitOnce = INIT_ONCE_STATIC_INIT;
 	static LARGE_INTEGER s_Frequency = {};
-	static LARGE_INTEGER s_LastPresentBegin = {};
-	static LARGE_INTEGER s_PresentBegin = {};
-	static LARGE_INTEGER s_LastPresentEnd = {};
-	static ULONG64 s_LastCycles = 0;
+	static thread_local LARGE_INTEGER s_LastPresentBegin = {};
+	static thread_local LARGE_INTEGER s_PresentBegin = {};
+	static thread_local LARGE_INTEGER s_LastPresentEnd = {};
+	static thread_local ULONG64 s_LastCycles = 0;
+
+	static DWORD WINAPI TelemetryWorker(LPVOID);
+
+	static BOOL CALLBACK InitTelemetry(PINIT_ONCE, PVOID, PVOID*)
+	{
+		QueryPerformanceFrequency(&s_Frequency);
+		s_WakeEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+		s_Running = true;
+		s_WorkerThread = CreateThread(nullptr, 0, TelemetryWorker, nullptr, 0, nullptr);
+		if (s_WorkerThread)
+		{
+			SetThreadPriority(s_WorkerThread, THREAD_PRIORITY_LOWEST);
+		}
+		return TRUE;
+	}
 
 	static double GetCpuCyclesPerMs()
 	{
@@ -1083,17 +1098,8 @@ void Utils::PacingTelemetryBegin()
 {
 	if (!Config.PacingTelemetry) return;
 
-	if (PacingTelemetryInternal::s_Frequency.QuadPart == 0)
-	{
-		QueryPerformanceFrequency(&PacingTelemetryInternal::s_Frequency);
-		PacingTelemetryInternal::s_WakeEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
-		PacingTelemetryInternal::s_Running = true;
-		PacingTelemetryInternal::s_WorkerThread = CreateThread(nullptr, 0, PacingTelemetryInternal::TelemetryWorker, nullptr, 0, nullptr);
-		if (PacingTelemetryInternal::s_WorkerThread)
-		{
-			SetThreadPriority(PacingTelemetryInternal::s_WorkerThread, THREAD_PRIORITY_LOWEST);
-		}
-	}
+	InitOnceExecuteOnce(&PacingTelemetryInternal::s_InitOnce, PacingTelemetryInternal::InitTelemetry, nullptr, nullptr);
+	if (PacingTelemetryInternal::s_Frequency.QuadPart == 0) return;
 
 	QueryPerformanceCounter(&PacingTelemetryInternal::s_PresentBegin);
 	if (PacingTelemetryInternal::s_LastPresentBegin.QuadPart != 0)
@@ -1798,37 +1804,6 @@ void Utils::UnloadAllDlls()
 		FreeLibrary(custom_dll.back().dll);
 		custom_dll.pop_back();
 	}
-}
-
-HMEMORYMODULE Utils::LoadMemoryToDLL(LPVOID pMemory, DWORD Size)
-{
-	if (pMemory && Size)
-	{
-		return MemoryLoadLibrary(pMemory, Size);
-	}
-	return nullptr;
-}
-
-HMEMORYMODULE Utils::LoadResourceToMemory(DWORD ResID)
-{
-	HRSRC hResource = FindResource(hModule_dll, MAKEINTRESOURCE(ResID), RT_RCDATA);
-	if (hResource)
-	{
-		HGLOBAL hLoadedResource = LoadResource(hModule_dll, hResource);
-		if (hLoadedResource)
-		{
-			LPVOID pLockedResource = LockResource(hLoadedResource);
-			if (pLockedResource)
-			{
-				DWORD dwResourceSize = SizeofResource(hModule_dll, hResource);
-				if (dwResourceSize != 0)
-				{
-					return MemoryLoadLibrary(pLockedResource, dwResourceSize);
-				}
-			}
-		}
-	}
-	return nullptr;
 }
 
 // Searches the memory

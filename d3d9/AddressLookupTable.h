@@ -50,9 +50,6 @@ private:
 			return static_cast<size_t>(((k >> 4) * 0x9E3779B97F4A7C15ULL) >> shift);
 		}
 
-		inline size_t GetSize() const { return count; }
-		inline bool Empty() const { return count == 0; }
-
 		void ClearStorage()
 		{
 			delete[] slots;
@@ -479,16 +476,6 @@ public:
 				}
 			}
 		}
-	}
-
-	size_t GetSize() const
-	{
-		size_t total = 0;
-		for (size_t i = 0; i < MaxCacheIndex; ++i)
-		{
-			total += g_map[i].GetSize();
-		}
-		return total;
 	}
 };
 

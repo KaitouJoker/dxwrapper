@@ -241,6 +241,10 @@ static void OptimizeProcessPriority()
 				{
 					Logging::Log() << "Successfully disabled Windows Power Throttling (EcoQoS)";
 				}
+				else
+				{
+					Logging::Log() << "Failed to disable Windows Power Throttling (EcoQoS): " << GetLastError();
+				}
 			}
 		}
 	}

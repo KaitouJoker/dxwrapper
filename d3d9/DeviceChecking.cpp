@@ -18,7 +18,7 @@
 #include "ddraw\Shaders\GammaPixelShader.h"
 
 template<typename CreateFunc>
-static bool TestDeviceRefChange(IDirect3DDevice9* device, const char* name, CreateFunc createFunc, DWORD ExpectedRefCount)
+static bool TestDeviceRefChange(IDirect3DDevice9* device, const char* name, CreateFunc createFunc, DWORD ExpectedRefCount, bool& outRefResult)
 {
     // Get reference count before creation
     ULONG before = ComPtr<void*>::GetRefCount(device);
@@ -43,13 +43,15 @@ static bool TestDeviceRefChange(IDirect3DDevice9* device, const char* name, Crea
     if (SUCCEEDED(hr) && ref == 0)
     {
         Logging::Log() << __FUNCTION__ << " Warning: " << name << " doesn't increase device reference count!";
-        return false;
+        outRefResult = false;
+        return true;
     }
     else if (ExpectedRefCount != ref)
     {
         Logging::Log() << __FUNCTION__ << " Error: " << name << " has incorrect reference count. " << ref << " -> " << ExpectedRefCount << " hr = " << (D3DERR)hr;
     }
-    return true;
+    outRefResult = true;
+    return SUCCEEDED(hr);
 }
 
 void D3d9Wrapper::TestAllDeviceRefs(IDirect3DDevice9* device, DEVICE_REFCOUNT_CHECKER& dref)
@@ -62,6 +64,7 @@ void D3d9Wrapper::TestAllDeviceRefs(IDirect3DDevice9* device, DEVICE_REFCOUNT_CH
     struct ProbeCacheEntry
     {
         void* vtbl = nullptr;
+        D3DDEVTYPE deviceType = static_cast<D3DDEVTYPE>(0);
         uint8_t probedMask = 0;
         DEVICE_REFCOUNT_CHECKER dref = {};
     };
@@ -80,6 +83,10 @@ void D3d9Wrapper::TestAllDeviceRefs(IDirect3DDevice9* device, DEVICE_REFCOUNT_CH
     };
 
     void* vtbl = *reinterpret_cast<void**>(device);
+    D3DDEVICE_CREATION_PARAMETERS cp = {};
+    const bool canCache = SUCCEEDED(device->GetCreationParameters(&cp));
+    const D3DDEVTYPE deviceType = cp.DeviceType;
+
     uint8_t neededMask = PROBE_TEXTURE | PROBE_STATEBLOCK;
     if (Config.UseShadowBackbuffer || Config.AntiAliasing)
     {
@@ -96,17 +103,20 @@ void D3d9Wrapper::TestAllDeviceRefs(IDirect3DDevice9* device, DEVICE_REFCOUNT_CH
 
     uint8_t cachedMask = 0;
     DEVICE_REFCOUNT_CHECKER cachedDref = {};
-    AcquireSRWLockShared(&s_probeLock);
-    for (const auto& entry : s_cache)
+    if (canCache)
     {
-        if (entry.vtbl == vtbl)
+        AcquireSRWLockShared(&s_probeLock);
+        for (const auto& entry : s_cache)
         {
-            cachedMask = entry.probedMask;
-            cachedDref = entry.dref;
-            break;
+            if (entry.vtbl == vtbl && entry.deviceType == deviceType)
+            {
+                cachedMask = entry.probedMask;
+                cachedDref = entry.dref;
+                break;
+            }
         }
+        ReleaseSRWLockShared(&s_probeLock);
     }
-    ReleaseSRWLockShared(&s_probeLock);
 
     uint8_t missingMask = static_cast<uint8_t>(neededMask & ~cachedMask);
     dref = cachedDref;
@@ -115,92 +125,116 @@ void D3d9Wrapper::TestAllDeviceRefs(IDirect3DDevice9* device, DEVICE_REFCOUNT_CH
         return;
     }
 
+    uint8_t newlyProbedMask = 0;
+
     if (missingMask & PROBE_TEXTURE)
     {
-        dref.Texture = TestDeviceRefChange(device, "Texture", [&](IUnknown** out) {
+        if (TestDeviceRefChange(device, "Texture", [&](IUnknown** out) {
             IDirect3DTexture9* tex = nullptr;
             HRESULT hr = device->CreateTexture(64, 64, 1, 0, D3DFMT_DXT1, D3DPOOL_DEFAULT, &tex, nullptr);
             *out = tex;
             return hr;
-            }, 1);
+            }, 1, dref.Texture))
+        {
+            newlyProbedMask |= PROBE_TEXTURE;
+        }
     }
 
     if (missingMask & PROBE_STATEBLOCK)
     {
-        dref.StateBlock = TestDeviceRefChange(device, "StateBlock", [&](IUnknown** out) {
+        if (TestDeviceRefChange(device, "StateBlock", [&](IUnknown** out) {
             IDirect3DStateBlock9* sb = nullptr;
             HRESULT hr = device->CreateStateBlock(D3DSBT_ALL, &sb);
             *out = sb;
             return hr;
-            }, 1);
+            }, 1, dref.StateBlock))
+        {
+            newlyProbedMask |= PROBE_STATEBLOCK;
+        }
     }
 
     if (missingMask & PROBE_RENDERTARGET)
     {
-        dref.RenderTarget = TestDeviceRefChange(device, "Render Target", [&](IUnknown** out) {
+        if (TestDeviceRefChange(device, "Render Target", [&](IUnknown** out) {
             IDirect3DSurface9* rt = nullptr;
             HRESULT hr = device->CreateRenderTarget(64, 64, D3DFMT_X8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &rt, nullptr);
             *out = rt;
             return hr;
-            }, 1);
+            }, 1, dref.RenderTarget))
+        {
+            newlyProbedMask |= PROBE_RENDERTARGET;
+        }
     }
 
     if (missingMask & PROBE_PIXELSHADER)
     {
-        dref.PixelShader = TestDeviceRefChange(device, "Pixel Shader", [&](IUnknown** out) {
+        if (TestDeviceRefChange(device, "Pixel Shader", [&](IUnknown** out) {
             IDirect3DPixelShader9* ps = nullptr;
             HRESULT hr = device->CreatePixelShader((DWORD*)GammaPixelShaderSrc, &ps);
             *out = ps;
             return hr;
-            }, 1);
+            }, 1, dref.PixelShader))
+        {
+            newlyProbedMask |= PROBE_PIXELSHADER;
+        }
     }
 
     if (missingMask & PROBE_D3DXFONT)
     {
-        dref.D3DXFont = TestDeviceRefChange(device, "D3DXFont", [&](IUnknown** out) {
+        if (TestDeviceRefChange(device, "D3DXFont", [&](IUnknown** out) {
             ID3DXFont* font = nullptr;
             HRESULT hr = D3DXCreateFontW(device, 16, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
                 L"Arial", &font);
             *out = font;
             return hr;
-            }, 1);
+            }, 1, dref.D3DXFont))
+        {
+            newlyProbedMask |= PROBE_D3DXFONT;
+        }
     }
 
     if (missingMask & PROBE_D3DXSPRITE)
     {
-        dref.D3DXSprite = TestDeviceRefChange(device, "D3DXSprite", [&](IUnknown** out) {
+        if (TestDeviceRefChange(device, "D3DXSprite", [&](IUnknown** out) {
             ID3DXSprite* sprite = nullptr;
             HRESULT hr = D3DXCreateSprite(device, &sprite);
             *out = sprite;
             return hr;
-            }, 2);
+            }, 2, dref.D3DXSprite))
+        {
+            newlyProbedMask |= PROBE_D3DXSPRITE;
+        }
     }
 
-    AcquireSRWLockExclusive(&s_probeLock);
-    ProbeCacheEntry* target = nullptr;
-    for (auto& entry : s_cache)
+    if (canCache && newlyProbedMask != 0)
     {
-        if (entry.vtbl == vtbl)
+        AcquireSRWLockExclusive(&s_probeLock);
+        ProbeCacheEntry* target = nullptr;
+        for (auto& entry : s_cache)
         {
-            target = &entry;
-            break;
+            if (entry.vtbl == vtbl && entry.deviceType == deviceType)
+            {
+                target = &entry;
+                break;
+            }
+            if (!target && entry.vtbl == nullptr)
+            {
+                target = &entry;
+            }
         }
-        if (!target && entry.vtbl == nullptr)
+        if (target)
         {
-            target = &entry;
+            target->vtbl = vtbl;
+            target->deviceType = deviceType;
+            target->probedMask |= newlyProbedMask;
+            if (newlyProbedMask & PROBE_TEXTURE) target->dref.Texture = dref.Texture;
+            if (newlyProbedMask & PROBE_STATEBLOCK) target->dref.StateBlock = dref.StateBlock;
+            if (newlyProbedMask & PROBE_RENDERTARGET) target->dref.RenderTarget = dref.RenderTarget;
+            if (newlyProbedMask & PROBE_PIXELSHADER) target->dref.PixelShader = dref.PixelShader;
+            if (newlyProbedMask & PROBE_D3DXFONT) target->dref.D3DXFont = dref.D3DXFont;
+            if (newlyProbedMask & PROBE_D3DXSPRITE) target->dref.D3DXSprite = dref.D3DXSprite;
         }
+        ReleaseSRWLockExclusive(&s_probeLock);
     }
-    if (target)
-    {
-        target->vtbl = vtbl;
-        target->probedMask |= missingMask;
-        if (missingMask & PROBE_TEXTURE) target->dref.Texture = dref.Texture;
-        if (missingMask & PROBE_STATEBLOCK) target->dref.StateBlock = dref.StateBlock;
-        if (missingMask & PROBE_RENDERTARGET) target->dref.RenderTarget = dref.RenderTarget;
-        if (missingMask & PROBE_PIXELSHADER) target->dref.PixelShader = dref.PixelShader;
-        if (missingMask & PROBE_D3DXFONT) target->dref.D3DXFont = dref.D3DXFont;
-        if (missingMask & PROBE_D3DXSPRITE) target->dref.D3DXSprite = dref.D3DXSprite;
-    }
-    ReleaseSRWLockExclusive(&s_probeLock);
 }

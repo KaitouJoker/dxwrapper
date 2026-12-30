@@ -47,8 +47,10 @@ def load_telemetry(csv_path):
     spikes_2ms = 0
     spikes_5ms = 0
 
-    with open(csv_path, 'r', encoding='utf-8') as f:
+    with open(csv_path, 'r', encoding='utf-8-sig') as f:
         reader = csv.DictReader(f)
+        if not reader.fieldnames or 'MsBetweenPresents' not in reader.fieldnames:
+            raise ValueError(f"Missing required column 'MsBetweenPresents' in {csv_path}")
         for row in reader:
             p_str = row.get('MsBetweenPresents', '')
             if not p_str or p_str == 'NA':
@@ -57,7 +59,10 @@ def load_telemetry(csv_path):
                 p = float(p_str)
             except ValueError:
                 continue
+            if not math.isfinite(p) or p <= 0:
+                continue
 
+            raw['MsBetweenPresents'].append(p)
             if p >= 5.0:
                 spikes_5ms += 1
             elif p >= 2.0:
@@ -66,12 +71,16 @@ def load_telemetry(csv_path):
                 spikes_1ms += 1
 
             for c in target_cols:
+                if c == 'MsBetweenPresents':
+                    continue
                 val = row.get(c, '')
                 if val and val != 'NA':
                     try:
-                        raw[c].append(float(val))
+                        fv = float(val)
                     except ValueError:
-                        pass
+                        continue
+                    if math.isfinite(fv):
+                        raw[c].append(fv)
 
     ft = raw['MsBetweenPresents']
     if not ft:
@@ -84,8 +93,8 @@ def load_telemetry(csv_path):
     ft_mean = sum(ft) / total_frames
     avg_fps = 1000.0 / ft_mean
 
-    # FPS distribution
-    fps_list = [1000.0 / x for x in ft if x > 0]
+    # FPS distribution (ft values are strictly finite and > 0)
+    fps_list = [1000.0 / x for x in ft]
     s_fps = sorted(fps_list)
 
     # Frametime Jitter (Standard Deviation σ)

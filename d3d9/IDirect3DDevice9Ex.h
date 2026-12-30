@@ -94,8 +94,6 @@ private:
 	DWORD ssMipFilter = D3DTEXF_NONE;
 
 	// For environment map cube
-	bool isTextureCubeMap[MAX_TEXTURE_STAGES] = {};
-	bool isTransformCubeMap[MAX_TEXTURE_STAGES] = {};
 	DWORD texCoordIndex[MAX_TEXTURE_STAGES] = {};
 	DWORD texTransformFlags[MAX_TEXTURE_STAGES] = {};
 	uint8_t cubeTexMask = 0;

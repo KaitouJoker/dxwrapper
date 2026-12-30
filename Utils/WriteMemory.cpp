@@ -26,6 +26,46 @@ namespace WriteMemory
 	HANDLE m_hThread = nullptr;
 	DWORD m_dwThreadID = 0;
 
+	constexpr DWORD kReadableFlags = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+	constexpr DWORD kExecFlags = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+
+	// Determine whether a read requires temporarily changing page protection without stripping WRITE from data pages
+	bool NeedsReadProtect(void* addr, size_t size, DWORD& readProtectOut)
+	{
+		readProtectOut = PAGE_READONLY;
+		MEMORY_BASIC_INFORMATION mbi = {};
+		if (VirtualQuery(addr, &mbi, sizeof(mbi)) == 0)
+		{
+			return true;
+		}
+		const uintptr_t start = reinterpret_cast<uintptr_t>(addr);
+		const uintptr_t regionEnd = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+		const bool withinRegion = (size <= regionEnd - start);
+		if ((mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0)
+		{
+			if (withinRegion && (mbi.Protect & kReadableFlags) != 0)
+			{
+				return false;
+			}
+			if ((mbi.Protect & kExecFlags) != 0)
+			{
+				readProtectOut = PAGE_EXECUTE_READ;
+			}
+		}
+		return true;
+	}
+
+	// Preserve EXECUTE on code pages when making memory temporarily writable
+	DWORD GetWriteProtect(void* addr)
+	{
+		MEMORY_BASIC_INFORMATION mbi = {};
+		if (VirtualQuery(addr, &mbi, sizeof(mbi)) != 0 && (mbi.Protect & kExecFlags) != 0)
+		{
+			return PAGE_EXECUTE_READWRITE;
+		}
+		return PAGE_READWRITE;
+	}
+
 	// Function declarations
 	bool WriteAllByteMemory();
 	DWORD WINAPI StartThreadFunc(LPVOID);
@@ -43,9 +83,10 @@ bool WriteMemory::CheckMemoryAddress(void *dataAddr, void *dataBytes, size_t dat
 		return false;
 	}
 
-	// VirtualProtect first to make sure patch_address is readable
-	DWORD dwPrevProtect;
-	if (!VirtualProtect(dataAddr, dataSize, PAGE_EXECUTE_READ, &dwPrevProtect))
+	DWORD readProtect = PAGE_READONLY;
+	const bool needProtect = NeedsReadProtect(dataAddr, dataSize, readProtect);
+	DWORD dwPrevProtect = 0;
+	if (needProtect && !VirtualProtect(dataAddr, dataSize, readProtect, &dwPrevProtect))
 	{
 		Logging::LogDebug() << __FUNCTION__ << " Error: could not read memory address";
 		return false;
@@ -54,7 +95,10 @@ bool WriteMemory::CheckMemoryAddress(void *dataAddr, void *dataBytes, size_t dat
 	bool flag = (memcmp(dataAddr, dataBytes, dataSize) == 0);
 
 	// Restore protection
-	VirtualProtect(dataAddr, dataSize, dwPrevProtect, &dwPrevProtect);
+	if (needProtect)
+	{
+		VirtualProtect(dataAddr, dataSize, dwPrevProtect, &dwPrevProtect);
+	}
 
 	// Return results
 	return flag;
@@ -69,9 +113,10 @@ bool WriteMemory::UpdateMemoryAddress(void *dataAddr, void *dataBytes, size_t da
 		return false;
 	}
 
-	// VirtualProtect first to make sure patch_address is readable
-	DWORD dwPrevProtect;
-	if (!VirtualProtect(dataAddr, dataSize, PAGE_READWRITE, &dwPrevProtect))
+	// Preserve EXECUTE permission on code pages so concurrent threads never DEP-fault
+	const DWORD writeProtect = GetWriteProtect(dataAddr);
+	DWORD dwPrevProtect = 0;
+	if (!VirtualProtect(dataAddr, dataSize, writeProtect, &dwPrevProtect))
 	{
 		Logging::Log() << __FUNCTION__ << " Error: could not write to memory address";
 		return false;
@@ -98,22 +143,28 @@ bool WriteMemory::WriteAllByteMemory()
 		std::vector<byte> tmpArray;
 		if (Config.MemoryInfo[x].AddressPointer && Config.MemoryInfo[x].Bytes.size())
 		{
-			// Backup memory (only protect target address, never heap vector)
+			// Backup memory (only protect target address if not already readable, never heap vector)
 			if (Config.ResetMemoryAfter > 0)
 			{
-				tmpArray.resize(Config.MemoryInfo[x].Bytes.size(), '\0');
+				const size_t byteCount = Config.MemoryInfo[x].Bytes.size();
+				tmpArray.resize(byteCount, '\0');
+				DWORD readProtect = PAGE_READONLY;
+				const bool needProtect = NeedsReadProtect(Config.MemoryInfo[x].AddressPointer, byteCount, readProtect);
 				DWORD dwPrevProtect = 0;
-				if (!VirtualProtect(Config.MemoryInfo[x].AddressPointer, Config.MemoryInfo[x].Bytes.size(), PAGE_EXECUTE_READ, &dwPrevProtect))
+				if (needProtect && !VirtualProtect(Config.MemoryInfo[x].AddressPointer, byteCount, readProtect, &dwPrevProtect))
 				{
 					Logging::Log() << __FUNCTION__ << " Failed to backup memory...";
 					return false;
 				}
-				memcpy(tmpArray.data(), Config.MemoryInfo[x].AddressPointer, Config.MemoryInfo[x].Bytes.size());
-				VirtualProtect(Config.MemoryInfo[x].AddressPointer, Config.MemoryInfo[x].Bytes.size(), dwPrevProtect, &dwPrevProtect);
+				memcpy(tmpArray.data(), Config.MemoryInfo[x].AddressPointer, byteCount);
+				if (needProtect)
+				{
+					VirtualProtect(Config.MemoryInfo[x].AddressPointer, byteCount, dwPrevProtect, &dwPrevProtect);
+				}
 			}
 
 			// Write bytes to memory
-			if (!UpdateMemoryAddress(Config.MemoryInfo[x].AddressPointer, &Config.MemoryInfo[x].Bytes[0], Config.MemoryInfo[x].Bytes.size()))
+			if (!UpdateMemoryAddress(Config.MemoryInfo[x].AddressPointer, Config.MemoryInfo[x].Bytes.data(), Config.MemoryInfo[x].Bytes.size()))
 			{
 				Logging::Log() << __FUNCTION__ << " Failed to write bytes to memory...";
 				return false;
@@ -133,9 +184,6 @@ bool WriteMemory::WriteAllByteMemory()
 DWORD WINAPI WriteMemory::StartThreadFunc(LPVOID pvParam)
 {
 	UNREFERENCED_PARAMETER(pvParam);
-
-	// Get thread handle
-	InterlockedExchangePointer(&m_hThread, GetCurrentThread());
 
 	// Set thread flag to running
 	m_ThreadRunningFlag = true;
@@ -161,10 +209,7 @@ DWORD WINAPI WriteMemory::StartThreadFunc(LPVOID pvParam)
 	// Reset thread flag before exiting
 	m_ThreadRunningFlag = false;
 
-	// Close handle
-	CloseHandle(InterlockedExchangePointer(&m_hThread, nullptr));
-
-	// Set thread ID back to 0
+	// Set thread ID back to 0 (real handle is joined/closed by StopThread)
 	InterlockedExchange(&m_dwThreadID, 0);
 
 	// Return value
@@ -181,7 +226,7 @@ void WriteMemory::WriteMemory()
 	}
 
 	if ((reinterpret_cast<uintptr_t>(Config.VerifyMemoryInfo.AddressPointer) == 0xFF && !Config.VerifyMemoryInfo.Bytes.empty() && Config.VerifyMemoryInfo.Bytes[0] == 0xFF) ||
-		CheckMemoryAddress(Config.VerifyMemoryInfo.AddressPointer, &Config.VerifyMemoryInfo.Bytes[0], Config.VerifyMemoryInfo.Bytes.size()))
+		CheckMemoryAddress(Config.VerifyMemoryInfo.AddressPointer, Config.VerifyMemoryInfo.Bytes.data(), Config.VerifyMemoryInfo.Bytes.size()))
 	{
 		// Logging
 		Logging::Log() << __FUNCTION__ << " Writing bytes to memory...";
@@ -196,7 +241,20 @@ void WriteMemory::WriteMemory()
 		// Starting thread to undo memory write after ResetMemoryAfter time
 		if (Config.ResetMemoryAfter > 0)
 		{
-			CreateThread(nullptr, 0, StartThreadFunc, nullptr, 0, &m_dwThreadID);
+			HANDLE hThread = CreateThread(nullptr, 0, StartThreadFunc, nullptr, 0, &m_dwThreadID);
+			if (hThread)
+			{
+				HANDLE oldHandle = InterlockedExchangePointer(&m_hThread, hThread);
+				if (oldHandle)
+				{
+					CloseHandle(oldHandle);
+				}
+			}
+			else
+			{
+				InterlockedExchange(&m_dwThreadID, 0);
+				Logging::Log() << __FUNCTION__ << " Failed to create ResetMemoryAfter thread!";
+			}
 		}
 	}
 	else
@@ -211,21 +269,23 @@ void WriteMemory::WriteMemory()
 // Is thread running
 bool WriteMemory::IsThreadRunning()
 {
-	return m_ThreadRunningFlag && InterlockedCompareExchange(&m_dwThreadID, 0, 0) && GetThreadIDByHandle(InterlockedCompareExchangePointer(&m_hThread, nullptr, nullptr)) == InterlockedCompareExchange(&m_dwThreadID, 0, 0);
+	HANDLE hThread = InterlockedCompareExchangePointer(&m_hThread, nullptr, nullptr);
+	return hThread && WaitForSingleObject(hThread, 0) == WAIT_TIMEOUT;
 }
 
 // Stop thread
 void WriteMemory::StopThread()
 {
-	// Wait for thread to exit
-	if (IsThreadRunning())
+	HANDLE hThread = InterlockedExchangePointer(&m_hThread, nullptr);
+	if (hThread)
 	{
-		Logging::Log() << __FUNCTION__ << " Stopping thread...";
-
-		// Wait for thread to exit
-		WaitForSingleObject(InterlockedCompareExchangePointer(&m_hThread, nullptr, nullptr), INFINITE);
-
-		// Thread stopped
-		Logging::Log() << __FUNCTION__ << " thread stopped";
+		if (WaitForSingleObject(hThread, 0) == WAIT_TIMEOUT)
+		{
+			Logging::Log() << __FUNCTION__ << " Stopping thread...";
+			WaitForSingleObject(hThread, INFINITE);
+			Logging::Log() << __FUNCTION__ << " thread stopped";
+		}
+		CloseHandle(hThread);
+		InterlockedExchange(&m_dwThreadID, 0);
 	}
 }

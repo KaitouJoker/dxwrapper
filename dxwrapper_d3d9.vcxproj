@@ -155,7 +155,6 @@ cmd /q /c "cd /D ""$(ProjectDir)Dllmain\"" &amp;&amp; del Build.txt"
     <ClCompile Include="Utils\Disasm.cpp" />
     <ClCompile Include="Utils\ForceKeyboardLayout.cpp" />
     <ClCompile Include="Utils\Fullscreen.cpp" />
-    <ClCompile Include="Utils\MemoryModule.cpp" />
     <ClCompile Include="Utils\MyStrings.cpp" />
     <ClCompile Include="Utils\Utils.cpp" />
     <ClCompile Include="Utils\WriteMemory.cpp" />

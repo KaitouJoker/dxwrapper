@@ -645,7 +645,7 @@ LRESULT CALLBACK WndProc::Handler(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
 			WINDOWPOS* WinPos = reinterpret_cast<WINDOWPOS*>(lParam);
 
 			// Handle window focus loss
-			if ((wParam & 0xFFF0) == SC_MINIMIZE || (WinPos->flags & SWP_HIDEWINDOW))
+			if (WinPos->flags & SWP_HIDEWINDOW)
 			{
 				WindowFocusChange = false;
 				HandleWindowFocus(hWnd, pData, false);

@@ -224,6 +224,11 @@ HRESULT WINAPI D3DXLoadSurfaceFromMemory(LPDIRECT3DSURFACE9 pDestSurface, const 
 {
 	Logging::LogDebug() << __FUNCTION__;
 
+	if (!pDestSurface)
+	{
+		return D3DERR_INVALIDCALL;
+	}
+
 	// Get real d3d9 surface (no need to Release)
 	LPDIRECT3DSURFACE9 pDestRealSurface = nullptr;
 	if (SUCCEEDED(pDestSurface->QueryInterface(IID_GetRealInterface, (void**)&pDestRealSurface)))
@@ -253,6 +258,11 @@ HRESULT WINAPI D3DXLoadSurfaceFromMemory(LPDIRECT3DSURFACE9 pDestSurface, const 
 HRESULT WINAPI D3DXLoadSurfaceFromSurface(LPDIRECT3DSURFACE9 pDestSurface, const PALETTEENTRY* pDestPalette, const RECT* pDestRect, LPDIRECT3DSURFACE9 pSrcSurface, const PALETTEENTRY* pSrcPalette, const RECT* pSrcRect, DWORD Filter, D3DCOLOR ColorKey)
 {
 	Logging::LogDebug() << __FUNCTION__;
+
+	if (!pDestSurface || !pSrcSurface)
+	{
+		return D3DERR_INVALIDCALL;
+	}
 
 	// Get real d3d9 surface (no need to Release)
 	LPDIRECT3DSURFACE9 pDestRealSurface = nullptr;
